@@ -288,36 +288,40 @@ Write-Hint 'must then be stretched between the AZs).'
 $edgeMultiAz = Read-YesNo -Prompt 'Does this cluster host an NSX Edge cluster?' -Default $false
 
 # --- 3. vSphere Distributed Switches and vmnics -----------------------------------------
-Write-Section '3/7 vSphere Distributed Switches (vmnic mapping, same on every AZ2 host)'
+Write-Section '3/7 vSphere Distributed Switches and uplinks (same on every AZ2 host)'
 Write-Hint 'AZ2 hosts must use the SAME vmnic -> vDS uplink mapping as the AZ1 hosts.'
-$vdsCount = Read-Int -Prompt 'Number of vDS used by the cluster' -Min 1 -Max 4 -Default '1'
+Write-Hint 'Typical layouts: 1 vDS with 2 or 4 uplinks, or 2 vDS (e.g. one for management /'
+Write-Hint 'vMotion / vSAN and one for NSX overlay) with 2 uplinks each.'
+$vdsCount = Read-Int -Prompt 'How many vDS does the cluster use?' -Min 1 -Max 4 -Default '1'
 $vdsList = @()
 $usedNics = @{}
+$nextNic = 0
 for ($d = 1; $d -le $vdsCount; $d++) {
     Write-Host ''
-    Write-Host "  vDS #$d" -ForegroundColor White
+    Write-Host "  vDS #$d of $vdsCount" -ForegroundColor White
     $vdsName = Read-Value -Prompt '  vDS name (as in vCenter)' -Validator {
         param($v)
         if ($v -match '^\s|\s$' -or $v.Length -gt 80) { return 'Invalid vDS name.' }
         if ($vdsList | Where-Object { $_.Name -eq $v }) { return 'This vDS is already listed.' }
     }.GetNewClosure()
-    $defMap = ''
-    if ($d -eq 1) { $defMap = 'vmnic0:uplink1,vmnic1:uplink2' }
-    $mapText = Read-Value -Prompt '  vmnic:uplink pairs, comma separated' -Default $defMap -Validator {
-        param($v)
-        $seen = @{}
-        foreach ($pair in ($v -split ',')) {
-            $p = $pair.Trim()
-            if ($p -notmatch '^(vmnic\d+):([A-Za-z0-9_-]+)$') { return "Bad pair '$p'. Use e.g. vmnic0:uplink1." }
-            if ($seen.ContainsKey($Matches[1]) -or $usedNics.ContainsKey($Matches[1])) { return "$($Matches[1]) is used twice." }
-            $seen[$Matches[1]] = $true
-        }
-    }.GetNewClosure()
+    $upCount = Read-Int -Prompt "  How many uplinks on $($vdsName)?" -Min 1 -Max 8 -Default '2'
+    if ($upCount -eq 1) { Write-Warn "$vdsName has a single uplink: no NIC redundancy on this vDS." }
+
     $nics = @()
-    foreach ($pair in ($mapText -split ',')) {
-        $nic, $uplink = $pair.Trim().Split(':')
-        $usedNics[$nic] = $true
-        $nics += [pscustomobject]@{ Vmnic = $nic; Uplink = $uplink }
+    for ($u = 1; $u -le $upCount; $u++) {
+        $upName = Read-Value -Prompt "    Uplink #$u name on $vdsName" -Default "uplink$u" -Validator {
+            param($v)
+            if ($v -notmatch '^[A-Za-z0-9_-]{1,40}$') { return 'Use letters, digits, "-" or "_".' }
+            if ($nics | Where-Object { $_.Uplink -eq $v }) { return 'This uplink is already used on this vDS.' }
+        }.GetNewClosure()
+        $nic = Read-Value -Prompt "    vmnic on $upName" -Default "vmnic$nextNic" -Validator {
+            param($v)
+            if ($v -notmatch '^vmnic\d+$') { return 'Use the ESX name, e.g. vmnic0.' }
+            if ($usedNics.ContainsKey($v)) { return "$v is already used by $($usedNics[$v])." }
+        }.GetNewClosure()
+        $usedNics[$nic] = "$vdsName/$upName"
+        $nextNic = [int]($nic -replace '^vmnic', '') + 1
+        $nics += [pscustomobject]@{ Vmnic = $nic; Uplink = $upName }
     }
     $vdsList += [pscustomobject]@{ Name = $vdsName; Nics = $nics }
 }
@@ -366,42 +370,82 @@ if ($useOverlay) {
     $upName = Read-Value -Prompt 'AZ2 uplink profile name' -Default "$base-az2-uplink-profile01" -Validator $vName
     $tVlan  = [int](Read-Value -Prompt 'AZ2 host overlay (TEP) VLAN ID' -Validator $vVlan)
 
+    # vDS uplinks used by NSX (e.g. 1 vDS with 4 uplinks: uplink1-2 for VLAN traffic, uplink3-4 for NSX)
+    $vdsUplinks = @($nsxVds.Nics | ForEach-Object { $_.Uplink })
+    $nsxVdsUplinks = $vdsUplinks
+    if ($vdsUplinks.Count -gt 2) {
+        Write-Hint "$($nsxVds.Name) has $($vdsUplinks.Count) uplinks: $($vdsUplinks -join ', ')"
+        $nsxVdsUplinks = @((Read-Value -Prompt 'vDS uplinks used by NSX, comma separated' -Default ($vdsUplinks -join ',') -Validator {
+            param($v)
+            $seen = @{}
+            foreach ($u in ($v -split ',')) {
+                $t = $u.Trim()
+                if ($vdsUplinks -notcontains $t) { return "'$t' is not one of: $($vdsUplinks -join ', ')" }
+                if ($seen.ContainsKey($t)) { return "'$t' is listed twice." }
+                $seen[$t] = $true
+            }
+        }.GetNewClosure()) -split ',' | ForEach-Object { $_.Trim() })
+    }
+
     # vDS uplink -> NSX uplink mapping
-    Write-Hint "vDS uplinks of $($nsxVds.Name): $(($nsxVds.Nics | ForEach-Object { $_.Uplink }) -join ', ')"
     $nsxMap = @()
     $i = 1
-    foreach ($n in $nsxVds.Nics) {
-        $nsxUp = Read-Value -Prompt "  NSX uplink for vDS uplink '$($n.Uplink)'" -Default "uplink-$i" -Validator $vName
-        $nsxMap += [pscustomobject]@{ VdsUplink = $n.Uplink; NsxUplink = $nsxUp }
+    foreach ($u in $nsxVdsUplinks) {
+        $nsxUp = Read-Value -Prompt "  NSX uplink for vDS uplink '$u'" -Default "uplink-$i" -Validator {
+            param($v)
+            $e = & $vName $v
+            if ($e) { return $e }
+            if ($nsxMap | Where-Object { $_.NsxUplink -eq $v }) { return 'This NSX uplink is already mapped.' }
+        }.GetNewClosure()
+        $nsxMap += [pscustomobject]@{ VdsUplink = $u; NsxUplink = $nsxUp }
         $i++
     }
     $nsxUplinkNames = @($nsxMap | ForEach-Object { $_.NsxUplink })
 
-    # Teaming
-    $policies = @('LOADBALANCE_SRCID', 'FAILOVER_ORDER', 'LOADBALANCE_SRC_MAC')
-    $pIdx = Read-Choice -Prompt 'Teaming policy of the uplink profile' -Options @(
-        'LOADBALANCE_SRCID   (load balance source port, all uplinks active - VCF default)',
-        'FAILOVER_ORDER      (active / standby)',
-        'LOADBALANCE_SRC_MAC (load balance source MAC)')
-    $policy = $policies[$pIdx]
+    # Teaming, depending on the number of uplinks of the NSX vDS
     $vUplinkList = {
         param($v)
+        $seen = @{}
         foreach ($u in ($v -split ',')) {
-            if ($nsxUplinkNames -notcontains $u.Trim()) { return "'$($u.Trim())' is not one of: $($nsxUplinkNames -join ', ')" }
+            $t = $u.Trim()
+            if ($nsxUplinkNames -notcontains $t) { return "'$t' is not one of: $($nsxUplinkNames -join ', ')" }
+            if ($seen.ContainsKey($t)) { return "'$t' is listed twice." }
+            $seen[$t] = $true
         }
     }.GetNewClosure()
-    if ($policy -eq 'FAILOVER_ORDER') {
-        $active = @((Read-Value -Prompt 'Active NSX uplink(s), comma separated' -Default $nsxUplinkNames[0] -Validator $vUplinkList) -split ',' | ForEach-Object { $_.Trim() })
-        $rest = @($nsxUplinkNames | Where-Object { $active -notcontains $_ })
+    if ($nsxUplinkNames.Count -eq 1) {
+        Write-Hint "Single uplink on $($nsxVds.Name): teaming FAILOVER_ORDER with $($nsxUplinkNames[0]) active, no standby."
+        $policy = 'FAILOVER_ORDER'
+        $active = @($nsxUplinkNames[0])
         $standby = @()
-        if ($rest.Count -gt 0) {
-            $standby = @((Read-Value -Prompt 'Standby NSX uplink(s), comma separated' -Default ($rest -join ',') -Validator $vUplinkList) -split ',' | ForEach-Object { $_.Trim() })
-        }
-        if ($standby | Where-Object { $active -contains $_ }) { throw 'An uplink cannot be both active and standby.' }
     } else {
-        $active = @((Read-Value -Prompt 'Active NSX uplinks, comma separated' -Default ($nsxUplinkNames -join ',') -Validator $vUplinkList) -split ',' | ForEach-Object { $_.Trim() })
-        $standby = @()
+        $policies = @('LOADBALANCE_SRCID', 'FAILOVER_ORDER', 'LOADBALANCE_SRC_MAC')
+        $pIdx = Read-Choice -Prompt 'Teaming policy of the uplink profile' -Options @(
+            'LOADBALANCE_SRCID   (load balance source port, all uplinks active - VCF default)',
+            'FAILOVER_ORDER      (active / standby)',
+            'LOADBALANCE_SRC_MAC (load balance source MAC)')
+        $policy = $policies[$pIdx]
+        if ($policy -eq 'FAILOVER_ORDER') {
+            $active = @((Read-Value -Prompt 'Active NSX uplink(s), comma separated' -Default $nsxUplinkNames[0] -Validator {
+                param($v)
+                $e = & $vUplinkList $v
+                if ($e) { return $e }
+                if (@($v -split ',').Count -ge $nsxUplinkNames.Count) { return 'Keep at least one uplink for standby, or choose LOADBALANCE_SRCID.' }
+            }.GetNewClosure()) -split ',' | ForEach-Object { $_.Trim() })
+            $rest = @($nsxUplinkNames | Where-Object { $active -notcontains $_ })
+            $standby = @((Read-Value -Prompt 'Standby NSX uplink(s), comma separated' -Default ($rest -join ',') -Validator {
+                param($v)
+                $e = & $vUplinkList $v
+                if ($e) { return $e }
+                foreach ($u in ($v -split ',')) { if ($active -contains $u.Trim()) { return "'$($u.Trim())' is already active." } }
+            }.GetNewClosure()) -split ',' | ForEach-Object { $_.Trim() })
+        } else {
+            $active = @((Read-Value -Prompt 'Active NSX uplinks, comma separated' -Default ($nsxUplinkNames -join ',') -Validator $vUplinkList) -split ',' | ForEach-Object { $_.Trim() })
+            $standby = @()
+        }
     }
+    $unused = @($nsxUplinkNames | Where-Object { $active -notcontains $_ -and $standby -notcontains $_ })
+    if ($unused.Count -gt 0) { Write-Warn "NSX uplink(s) not used by the teaming: $($unused -join ', ')" }
 
     # TEP IP pool
     Write-Hint 'Static IP pool for the AZ2 host TEPs (one IP per active uplink per host).'
@@ -564,7 +608,10 @@ $domainLabel = 'Workload domain'
 if ($isMgmt) { $domainLabel = 'Management domain' }
 Write-Host "  Domain / cluster      : $domainLabel / $clusterName"
 Write-Host "  Hosts AZ1 / AZ2       : $az1Count / $az2Count"
-Write-Host "  vDS                   : $(($vdsList | ForEach-Object { $_.Name }) -join ', ')"
+foreach ($vds in $vdsList) {
+    Write-Host ("  vDS                   : {0} - {1} uplink(s): {2}" -f $vds.Name, @($vds.Nics).Count,
+        (($vds.Nics | ForEach-Object { '{0}={1}' -f $_.Uplink, $_.Vmnic }) -join ', '))
+}
 if ($overlay) {
     Write-Host "  NSX overlay           : yes - TEP VLAN $($overlay.TransportVlan), pool $($overlay.PoolCidr) ($($overlay.PoolSize) IPs), $($overlay.Policy)"
 } else {

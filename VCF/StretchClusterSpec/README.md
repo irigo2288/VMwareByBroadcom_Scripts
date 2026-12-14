@@ -17,11 +17,22 @@ The engineer runs it on the management workstation, answers the questions (in En
 |---|---|---|
 | 1. Domain and cluster | Management or workload domain, cluster name, number of AZ1 hosts | (checks only) |
 | 2. Networking model | NSX overlay yes/no, NSX Edge cluster on the cluster | `isEdgeClusterConfiguredForMultiAZ` |
-| 3. vDS | vDS names and `vmnic:uplink` pairs (same mapping on every AZ2 host) | `hostSpecs[].hostNetworkSpec.vmNics` |
+| 3. vDS and uplinks | Number of vDS, then for each vDS: name, number of uplinks (1-8), uplink name and vmnic of each uplink (same mapping on every AZ2 host) | `hostSpecs[].hostNetworkSpec.vmNics` |
 | 4. AZ2 hosts | Host ID and FQDN of each host | `hostSpecs[].id`, `hostName` |
-| 5. NSX overlay (only if overlay) | Network profile, uplink profile, TEP VLAN, vDS -> NSX uplink mapping, teaming, TEP IP pool | `networkSpec`, `hostSpecs[].hostNetworkSpec.networkProfileName` |
+| 5. NSX overlay (only if overlay) | vDS carrying NSX (if several), vDS uplinks used by NSX (if more than 2), network profile, uplink profile, TEP VLAN, vDS -> NSX uplink mapping, teaming, TEP IP pool | `networkSpec`, `hostSpecs[].hostNetworkSpec.networkProfileName` |
 | 6. vSAN witness | FQDN, interface carrying vSAN traffic (**management vmk0** or **dedicated vSAN vmk1**), its IP and subnet, witness traffic shared or not | `witnessSpec`, `witnessTrafficSharedWithVsanTraffic` |
 | 7. Options | Deploy without license keys (default yes in VCF 9) | `deployWithoutLicenseKeys` |
+
+### vDS and uplink layouts
+
+| Layout | What the script does |
+|---|---|
+| 1 vDS, 2 uplinks | NSX uses both uplinks. Teaming choice: load balance (both active) or failover (active / standby) |
+| 1 vDS, 4 uplinks (or more) | Asks which vDS uplinks NSX uses (e.g. `uplink3,uplink4`, the others carry VLAN traffic only) |
+| 2 vDS or more | Asks which vDS carries the NSX overlay. The vmnics of every vDS go in `vmNics` |
+| NSX vDS with 1 uplink | Warns about no NIC redundancy and sets `FAILOVER_ORDER` with that single uplink active |
+
+Checks: each vmnic used once across all vDS, uplink names unique per vDS, NSX uplinks unique, an uplink cannot be both active and standby, and failover keeps at least one standby uplink. NSX uplinks left out of the teaming are reported.
 
 ### With or without NSX overlay
 
@@ -107,6 +118,7 @@ To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 - **`witnessTrafficSharedWithVsanTraffic`**: understood as `true` = witness traffic uses the vSAN VMkernel of the data hosts, `false` = witness traffic separated from vSAN (VCF examples use `false`). The API reference only says "whether witness traffic is shared with vSAN traffic".
 - **`hostName`** is written as in the API schema (the docs example seems to write `hostname`).
 - **NSX on one vDS only**: when the cluster has several vDS, only one carries the NSX host switch.
+- **LACP / LAG uplinks** are not handled (KB 441228 shows that case).
 - **TEP pool**: static IP pool only (no DHCP), one subnet.
 - **Not generated** (optional in the API): `vsanNetworkSpecs`, `azName`, `licenseKey`, `secondaryAzOverlayVlanId` (deprecated: the TEP VLAN goes in the uplink profile).
 - vSAN storage clusters and vSAN compute clusters have their own procedures and are not covered.
