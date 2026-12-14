@@ -1,0 +1,17 @@
+# VMwareByBroadcom_Scripts
+
+Automation scripts for the VMware by Broadcom ecosystem (VCF, VCF Operations, vCenter, NSX...).
+
+## Layout
+
+One folder per product, then one sub-folder per script with its own README.
+
+| Product | Script | Description |
+|---|---|---|
+| VCF Operations | [CustomGroups/New-VcfOpsCustomGroups.ps1](VCF-Operations/CustomGroups/) | Creates dynamic custom groups from a vCenter custom attribute (multi-code values, standard or aggregated VMs) |
+
+## Conventions
+
+- PowerShell scripts run on Windows PowerShell 5.1 and PowerShell 7+, saved as UTF-8 with BOM.
+- No passwords, tokens, `*.clixml` files, client names or FQDNs in this repository (see `.gitignore`).
+- Always run with `-WhatIf` before a real execution.

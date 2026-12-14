@@ -1,0 +1,10 @@
+# Never commit credentials or exported secrets
+*.clixml
+*.cred
+*.secret
+.env
+*credentials*
+# OS / editor noise
+Thumbs.db
+.DS_Store
+.vscode/
