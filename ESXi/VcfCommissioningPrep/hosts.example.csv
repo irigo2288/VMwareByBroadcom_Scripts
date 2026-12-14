@@ -1,0 +1,4 @@
+Server,FQDN
+192.0.2.11,esx01.example.local
+192.0.2.12,esx02.example.local
+192.0.2.13,esx03.example.local
