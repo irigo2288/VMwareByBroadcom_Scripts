@@ -11,6 +11,7 @@ One folder per product, then one sub-folder per script with its own README.
 | VCF Operations | [CustomGroups/New-VcfOpsCustomGroups.ps1](VCF-Operations/CustomGroups/) | Creates dynamic custom groups from a vCenter custom attribute (multi-code values, standard or aggregated VMs) |
 | ESXi | [VcfCommissioningPrep/Set-EsxiBaseline.ps1](ESXi/VcfCommissioningPrep/) | Prepares standalone ESXi hosts for VCF commissioning: NTP, DNS/FQDN, single uplink, certificate regenerated with CN = FQDN (VCF 5.2 / ESXi 8.0 U3 and VCF 9.x) |
 | vSAN | [ObjectInventory/vSAN-ObjectInventory.ps1](vSAN/ObjectInventory/) | Lists vSAN objects with their storage policy and compliance, and flags orphaned objects no longer in the inventory (CSV report) |
+| VCF | [StretchClusterSpec/New-VcfStretchClusterSpec.ps1](VCF/StretchClusterSpec/) | Interactive generator of the JSON spec to stretch a vSAN cluster (management or workload domain, with or without NSX overlay) for the SDDC Manager API (VCF 9.x) |
 
 ## Conventions
 

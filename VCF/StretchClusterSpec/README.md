@@ -1,0 +1,120 @@
+# New-VcfStretchClusterSpec.ps1
+
+Interactive generator of the JSON spec used to **stretch a vSAN cluster** across two availability zones in **VMware Cloud Foundation 9.x**, for a management domain or a workload domain cluster.
+
+The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file that he then sends himself to the SDDC Manager API.
+
+**Status:** first version. The JSON was checked against the VCF 9.0 API reference, but it has not yet been sent to a real SDDC Manager: see [Assumptions to check](#assumptions-to-check).
+
+## What it does
+
+- Asks the questions in 7 steps and **validates every answer**: IPv4, CIDR (network address, /8 to /30), FQDN, VLAN ID (0-4094), host ID (UUID), uniqueness of host IDs / FQDNs / vmnics, gateway and IP ranges inside the subnet, ranges not overlapping and not containing the gateway.
+- Warns when AZ1 and AZ2 do not have the same number of hosts, or when the TEP pool is too small (`hosts x active uplinks`).
+- Shows a summary and the JSON, then writes the file (UTF-8 without BOM).
+- **Does not connect** to SDDC Manager, vCenter or NSX: every value is typed by hand. Nothing is changed on the platform.
+
+| Step | Questions | JSON fields |
+|---|---|---|
+| 1. Domain and cluster | Management or workload domain, cluster name, number of AZ1 hosts | (checks only) |
+| 2. Networking model | NSX overlay yes/no, NSX Edge cluster on the cluster | `isEdgeClusterConfiguredForMultiAZ` |
+| 3. vDS | vDS names and `vmnic:uplink` pairs (same mapping on every AZ2 host) | `hostSpecs[].hostNetworkSpec.vmNics` |
+| 4. AZ2 hosts | Host ID and FQDN of each host | `hostSpecs[].id`, `hostName` |
+| 5. NSX overlay (only if overlay) | Network profile, uplink profile, TEP VLAN, vDS -> NSX uplink mapping, teaming, TEP IP pool | `networkSpec`, `hostSpecs[].hostNetworkSpec.networkProfileName` |
+| 6. vSAN witness | FQDN, interface carrying vSAN traffic (**management vmk0** or **dedicated vSAN vmk1**), its IP and subnet, witness traffic shared or not | `witnessSpec`, `witnessTrafficSharedWithVsanTraffic` |
+| 7. Options | Deploy without license keys (default yes in VCF 9) | `deployWithoutLicenseKeys` |
+
+### With or without NSX overlay
+
+- **With overlay**: the JSON contains a `networkSpec` with an AZ2 network profile (`isDefault: false`), an uplink profile (transport VLAN + teaming) and a static TEP IP pool. Each AZ2 host gets `networkProfileName`.
+- **Without overlay** (VLAN-backed cluster): no `networkSpec` and no `networkProfileName`, only the `vmNics` mapping.
+
+### Witness: management or vSAN interface
+
+The witness appliance has a management interface (vmk0) and a dedicated vSAN / witness interface (vmk1). The script asks which one carries the vSAN traffic and puts **that interface's IP and subnet** in `witnessSpec.vsanIp` / `witnessSpec.vsanCidr`.
+
+## Requirements
+
+- Windows PowerShell 5.1 or PowerShell 7+. No module needed (no PowerCLI cmdlet is called).
+- Prerequisites on the platform (VCF 9.0 docs): a network pool for AZ2, AZ2 hosts commissioned (same count as AZ1), vSAN witness deployed and configured, and for a workload domain the management domain default cluster already stretched.
+- Stretching is **not supported** with vSphere Supervisor enabled, DPU-backed hosts, vSAN storage policies shared with other clusters, or different L3 subnets between the AZs.
+
+## Usage
+
+```powershell
+# Interactive, writes .\stretch-<cluster>-<date>.json
+.\New-VcfStretchClusterSpec.ps1
+
+# Choose the output file
+.\New-VcfStretchClusterSpec.ps1 -OutputPath C:\VCF\stretch-wld01-cl01.json
+
+# Ask everything and show the JSON, but write no file
+.\New-VcfStretchClusterSpec.ps1 -WhatIf
+```
+
+Before you start, get the AZ2 host IDs: `GET /v1/hosts?status=UNASSIGNED_USEABLE` (field `id`).
+
+## Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `-OutputPath` | `.\stretch-<cluster>-<date>.json` | JSON file to write |
+| `-WhatIf` | | Shows the JSON without writing the file |
+
+## Sending the JSON
+
+In VCF Operations > Developer Center > APIs & SDKs > SDDC Manager API Explorer (or any REST client):
+
+1. `GET /v1/clusters`: note the `id` of the cluster.
+2. `POST /v1/clusters/{id}/validations` with the JSON as body. The result must be `SUCCEEDED`.
+3. `PATCH /v1/clusters/{id}` with the same JSON.
+4. Follow the task in VCF Operations > Fleet Management > Tasks.
+
+## Output example (with overlay, shortened)
+
+```json
+{
+  "clusterStretchSpec": {
+    "hostSpecs": [
+      {
+        "id": "<host id>",
+        "hostName": "esx05.example.local",
+        "hostNetworkSpec": {
+          "networkProfileName": "cl01-az2-np01",
+          "vmNics": [
+            { "id": "vmnic0", "vdsName": "cl01-vds01", "uplink": "uplink1" },
+            { "id": "vmnic1", "vdsName": "cl01-vds01", "uplink": "uplink2" }
+          ]
+        }
+      }
+    ],
+    "witnessSpec": { "fqdn": "cl01-vsw01.example.local", "vsanIp": "172.17.11.201", "vsanCidr": "172.17.11.0/24" },
+    "witnessTrafficSharedWithVsanTraffic": false,
+    "isEdgeClusterConfiguredForMultiAZ": false,
+    "deployWithoutLicenseKeys": true,
+    "networkSpec": {
+      "networkProfiles": [ { "name": "cl01-az2-np01", "isDefault": false, "nsxtHostSwitchConfigs": [ "..." ] } ],
+      "nsxClusterSpec": { "ipAddressPoolsSpec": [ "..." ], "uplinkProfiles": [ "..." ] }
+    }
+  }
+}
+```
+
+## Assumptions to check
+
+To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
+
+- **Without overlay**: the script leaves out `networkSpec` and `networkProfileName`. The VCF 9.0 examples only show clusters with overlay.
+- **`witnessTrafficSharedWithVsanTraffic`**: understood as `true` = witness traffic uses the vSAN VMkernel of the data hosts, `false` = witness traffic separated from vSAN (VCF examples use `false`). The API reference only says "whether witness traffic is shared with vSAN traffic".
+- **`hostName`** is written as in the API schema (the docs example seems to write `hostname`).
+- **NSX on one vDS only**: when the cluster has several vDS, only one carries the NSX host switch.
+- **TEP pool**: static IP pool only (no DHCP), one subnet.
+- **Not generated** (optional in the API): `vsanNetworkSpecs`, `azName`, `licenseKey`, `secondaryAzOverlayVlanId` (deprecated: the TEP VLAN goes in the uplink profile).
+- vSAN storage clusters and vSAN compute clusters have their own procedures and are not covered.
+
+## Sources
+
+- [ClusterStretchSpec - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/data-structures/ClusterStretchSpec/)
+- [Update Cluster (PATCH /v1/clusters/{id}) - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/v1/clusters/id/patch/)
+- [Validate Cluster Update Spec (POST /v1/clusters/{id}/validations) - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/v1/clusters/id/validations/post/)
+- [Stretch a vSAN ESA or OSA Cluster Using the SDDC Manager API - VCF 9.0](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-0/building-your-private-cloud-infrastructure/stretching-clusters/stretch-a-cluster.html)
+- [KB 441228 - Stretching a vSAN cluster across two AZs with LACP (VCF 9.1)](https://knowledge.broadcom.com/external/article/441228/stretching-a-vsan-cluster-across-two-ava.html)
