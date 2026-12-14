@@ -3,7 +3,7 @@
 Prepares freshly installed **standalone ESXi hosts** (no vCenter) to be **commissioned in VMware Cloud Foundation (VCF)**.
 It applies the minimum host settings the commissioning checks need, and regenerates the self-signed certificate so that its CN matches the host FQDN.
 
-**Tested on ESXi / VCF 9.1.2.**
+**Targets:** VCF 5.2.x (ESXi 8.0 Update 3) and VCF 9.x (ESXi 9.x, tested on 9.1.2). The script warns when a host is older than ESXi 8.0 U3.
 
 ## What it does
 
@@ -11,25 +11,27 @@ For each host, in this order:
 
 | # | Step | How |
 |---|---|---|
-| 1 | Connect directly to the host as root | PowerCLI `Connect-VIServer` |
+| 1 | Connect directly to the host as root, check the ESXi version | PowerCLI `Connect-VIServer` |
 | 2 | **NTP**: replace the servers, step the clock if it is more than 5 s off, set ntpd to *Start and stop with host*, restart ntpd to force the sync | PowerCLI |
 | 3 | **DNS / FQDN**: host name + domain name (from the FQDN), static DNS servers, search domain | PowerCLI `Set-VMHostNetwork` |
 | 4 | **Standard vSwitch with a single uplink**: keeps one vmnic (first active NIC with link up, or `-UplinkToKeep`), removes the others; port groups with their own failover order go back to inheriting it from the vSwitch | PowerCLI |
-| 5 | **Certificate regeneration** (`/sbin/generate-certificates`), done *after* the host name change so the CN = new FQDN. The old certificate is copied to `/tmp/certbak` | SSH (plink) |
-| 6 | **Restart the Management Agents** (`services.sh restart`) | SSH (plink) |
+| 5 | **Certificate regeneration** (`/sbin/generate-certificates`), done *after* the host name change so the CN = new FQDN. The old certificate is copied to `/tmp/certbak` | SSH (Posh-SSH) |
+| 6 | **Restart the Management Agents** (`services.sh restart`) | SSH (Posh-SSH) |
 | 7 | **Reconnect** to the host (by FQDN if it resolves, otherwise by the address given) | PowerCLI |
 | 8 | **Report**: NTP, DNS, certificate CN / SAN / expiry, vSwitch uplinks, shown on screen and exported to CSV, plus a transcript log | PowerCLI + TLS read on port 443 |
 
 The TSM-SSH service is started only if needed and put back in its original state at the end, even after an error.
+This is also right for VCF 5.2: SSH is not a commissioning prerequisite, SDDC Manager turns it on and off itself.
+
+**SSH security**: the root credential is passed to Posh-SSH as a `PSCredential` object, so the password never appears on a command line or in the process list. The SSH host key is accepted on first contact into an in-memory store only (nothing written to `~/.poshssh/hosts.json`), and its fingerprint is logged and written to the report (`SshHostKey`) so it can be checked against the host.
 
 ## Requirements
 
 - **PowerCLI**: `Install-Module VCF.PowerCLI` (or `VMware.PowerCLI`)
 - Windows PowerShell 5.1 or PowerShell 7+
-- **PuTTY `plink.exe`**, recent version (0.75+ recommended), found in `PATH`, in `C:\Program Files\PuTTY`, or given with `-PlinkPath`. Not needed with `-SkipCertificate`.
+- **Posh-SSH 3.0+** (3.2+ recommended): `Install-Module Posh-SSH -Scope CurrentUser`. Not needed with `-SkipCertificate`.
 - Hosts **not in lockdown mode**, root login allowed.
 - A **valid licence on the hosts** (see Troubleshooting).
-- The root password must not contain a double quote (`"`): plink cannot receive it reliably.
 - The clock of the machine running the script must be correct: it is used to step the host clock.
 
 ## Usage
@@ -80,7 +82,7 @@ Server,FQDN
 | `-VSwitchName` | `vSwitch0` | Standard vSwitch to reduce to one uplink |
 | `-UplinkToKeep` | auto | vmnic to keep (auto = first active NIC with link up) |
 | `-Credential` | prompt | Root credentials, the same for all hosts |
-| `-PlinkPath` | auto | Full path to `plink.exe` |
+| `-SshTimeoutSec` | `120` | Timeout for each SSH command |
 | `-SkipCertificate` | off | Skip steps 5 to 7 |
 | `-ClockStepThresholdSec` | `5` | Step the host clock when the offset is larger than this |
 | `-ReconnectTimeoutSec` | `600` | How long to wait for the host after the agents restart |
@@ -97,6 +99,7 @@ Check before commissioning in VCF:
 - `FQDN` as expected, forward **and reverse** DNS records exist for each host
 - `CN_Matches = True` (certificate CN = FQDN)
 - `Uplinks` shows a single vmnic
+- `EsxiVersion` matches the ESXi build in the release notes of your VCF version
 
 ## Troubleshooting
 
@@ -104,11 +107,10 @@ Check before commissioning in VCF:
 |---|---|---|
 | `Current license or ESXi version prohibits execution of the requested operation` | The host licence makes the API read-only (free licence, expired evaluation, no licence) | License the host. On ESXi 9 there are no 25-character keys: use a private licence file (`esxcli licensing credential add` / `esxcli licensing entitlement add`) or VCF Operations |
 | `can not enable/disable this ruleset, it is owned by system service` | On ESXi 8/9 the *NTP Client* firewall ruleset belongs to ntpd | Already handled: those lines are commented out in the script, the ruleset opens when ntpd starts |
-| `plink could not connect` | SSH blocked (lockdown mode), wrong password, or an old plink that does not show SHA-256 fingerprints | Check lockdown mode and the password, update PuTTY |
+| `New-SSHSession` fails (authentication or key exchange) | SSH blocked (lockdown mode), wrong password, or an old Posh-SSH that does not support the host's SSH algorithms | Check lockdown mode and the password, `Update-Module Posh-SSH` |
 
 ## Notes and limits
 
 - Removing an uplink and restarting the Management Agents cause a short network interruption. Run it on hosts with no running VMs.
-- While plink runs, the root password is on its command line: other administrators logged on to the same machine could see it in the process list.
 - The certificate backup in `/tmp/certbak` is lost at the next reboot.
 - The script does not cover the other VCF commissioning prerequisites (vSAN disks, network pools, VLANs, hardware compatibility...).

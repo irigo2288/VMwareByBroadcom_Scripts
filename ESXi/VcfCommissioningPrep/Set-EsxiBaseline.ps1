@@ -2,13 +2,16 @@
 .SYNOPSIS
     Prepares standalone ESXi hosts (no vCenter) to be commissioned in VMware Cloud Foundation (VCF):
     applies the minimum settings and regenerates the certificate so its CN is the host FQDN.
-    Tested on ESXi / VCF 9.1.2.
 
 .DESCRIPTION
+    Supported targets:
+      - VCF 5.2.x : ESXi 8.0 Update 3 (the ESXi build listed in the VCF 5.2.x release notes)
+      - VCF 9.x   : ESXi 9.x (tested on 9.1.2)
+
     For every host (from -HostCsv or -EsxHost), the script:
-      1. Connects directly to the ESXi host
-      2. Configures NTP (replaces servers, opens firewall, policy "On",
-         steps the clock if the offset is large, restarts ntpd to force sync)
+      1. Connects directly to the ESXi host (and warns if its version is not 8.0 U3 or 9.x)
+      2. Configures NTP (replaces servers, policy "On", steps the clock if the offset is large,
+         restarts ntpd to force sync)
       3. Configures DNS: host name + domain name (=> FQDN), DNS servers, search domain
       4. Reduces the Standard vSwitch to ONE uplink (keeps one vmnic, removes the others)
       5. Forces regeneration of the self-signed certificate (/sbin/generate-certificates)
@@ -17,39 +20,50 @@
       7. Reconnects to the host (by FQDN if it resolves, otherwise by the CSV address)
       8. Shows the resulting configuration: NTP, DNS, certificate CN (+ vSwitch uplinks)
 
-    Steps 5 and 6 need SSH (no API exists for them). They use PuTTY's plink.exe:
+    Steps 5 and 6 need SSH (no API exists for them). They use the Posh-SSH module:
       - TSM-SSH is started temporarily if it was stopped
-      - plink logs in as root with the password (-pw), non-interactive (-batch)
-      - the SSH host key is read on first contact and pinned with -hostkey
-        (nothing is written to the PuTTY host key cache)
+      - the root credential is handed to Posh-SSH as a PSCredential object: the password
+        never appears on a command line or in the process list
+      - the SSH host key is accepted on first contact into an IN-MEMORY known-host store
+        (nothing is written to ~/.poshssh/hosts.json); its fingerprint is shown in the log
+        and in the report so it can be checked against the host console
       - TSM-SSH is put back in its original state afterwards
-    Use -SkipCertificate to skip steps 5-7 (then run them by hand in PuTTY).
-
-    NOTE: while plink runs, the root password is on its command line, so other
-    admins logged on to the same machine could see it in the process list.
-
-.REQUIREMENTS
-    - VMware/VCF PowerCLI : Install-Module VCF.PowerCLI   (or VMware.PowerCLI)
-    - Windows PowerShell 5.1 or PowerShell 7
-    - PuTTY plink.exe, recent version (0.75+ recommended for SHA-256 host key fingerprints) (in PATH, in C:\Program Files\PuTTY, or via -PlinkPath)
-      not needed with -SkipCertificate
-    - Hosts NOT in lockdown mode (SSH + direct root login must be allowed)
-    - Root password must not contain a double quote (") - plink argument passing
+    Use -SkipCertificate to skip steps 5-7 (then run them by hand over SSH).
 
 .PARAMETER HostCsv
     CSV with columns: Server, FQDN
       Server = IP or name used for the first connection
       FQDN   = target full name (e.g. esx01.lab.local) -> hostname "esx01", domain "lab.local"
-
 .PARAMETER EsxHost
     (instead of -HostCsv) One or more ESXi (IP or name) for a quick test.
 .PARAMETER HostFqdn
     Target FQDN for each -EsxHost, same order. Optional if -EsxHost already
     contains FQDNs (then the same name is used).
-.PARAMETER PlinkPath
-    Full path to plink.exe if it is not found automatically.
+.PARAMETER NtpServers
+    NTP servers (replace the current ones).
+.PARAMETER DnsServers
+    DNS servers (static, DHCP DNS is turned off).
+.PARAMETER SearchDomains
+    DNS search domains. Default: the domain part of the FQDN.
+.PARAMETER VSwitchName
+    Standard vSwitch to reduce to a single uplink. Default: vSwitch0.
+.PARAMETER UplinkToKeep
+    vmnic to keep on the vSwitch. Default: first active uplink with link up.
+.PARAMETER Credential
+    Root credential, the same for all hosts. Prompted for if not given.
 .PARAMETER SkipCertificate
     Skip certificate regeneration, Management Agents restart and reconnect (steps 5-7).
+    Posh-SSH is then not needed.
+.PARAMETER SshTimeoutSec
+    Timeout for each SSH command (default 120 s).
+.PARAMETER ClockStepThresholdSec
+    Step the host clock when its offset is larger than this (default 5 s).
+.PARAMETER ReconnectTimeoutSec
+    How long to wait for the host after the Management Agents restart (default 600 s).
+.PARAMETER ReportPath
+    CSV report path.
+.PARAMETER LogPath
+    Transcript log path.
 
 .EXAMPLE
     .\Set-EsxiBaseline.ps1 -HostCsv .\hosts.csv `
@@ -78,6 +92,16 @@
 .EXAMPLE
     # NTP / DNS / vSwitch only, certificate done by hand afterwards
     .\Set-EsxiBaseline.ps1 -HostCsv .\hosts.csv -NtpServers 10.0.0.1 -DnsServers 10.0.0.10 -SkipCertificate
+
+.NOTES
+    Requirements:
+      - VMware/VCF PowerCLI : Install-Module VCF.PowerCLI   (or VMware.PowerCLI 13.x)
+      - Windows PowerShell 5.1 or PowerShell 7
+      - Posh-SSH 3.0 or later : Install-Module Posh-SSH -Scope CurrentUser
+        (3.2+ recommended for recent SSH algorithms; not needed with -SkipCertificate)
+      - Hosts NOT in lockdown mode (SSH + direct root login must be allowed)
+    VCF 5.2: SSH is not a commissioning prerequisite (SDDC Manager turns it on and off
+    itself), so leaving TSM-SSH in its original state is correct for 5.2 and 9.x.
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Csv')]
 param(
@@ -92,8 +116,8 @@ param(
     [string]$VSwitchName = 'vSwitch0',
     [string]$UplinkToKeep,                          # empty = auto (first active uplink with link up)
     [pscredential]$Credential,
-    [string]$PlinkPath,
     [switch]$SkipCertificate,
+    [int]$SshTimeoutSec = 120,
     [int]$ClockStepThresholdSec = 5,                # step the clock if offset > X seconds
     [int]$ReconnectTimeoutSec = 600,
     [string]$ReportPath = ".\ESXi-Report_$(Get-Date -Format yyyyMMdd_HHmmss).csv",
@@ -108,22 +132,18 @@ if (-not (Get-Command Connect-VIServer -ErrorAction SilentlyContinue)) {
 }
 
 if (-not $SkipCertificate) {
-    if (-not $PlinkPath) {
-        $plinkCmd = Get-Command plink -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($plinkCmd) { $PlinkPath = $plinkCmd.Path }
-        elseif (Test-Path 'C:\Program Files\PuTTY\plink.exe') { $PlinkPath = 'C:\Program Files\PuTTY\plink.exe' }
-        elseif (Test-Path 'C:\Program Files (x86)\PuTTY\plink.exe') { $PlinkPath = 'C:\Program Files (x86)\PuTTY\plink.exe' }
+    # Posh-SSH 3.0+ is needed for the in-memory known-host store (-KnownHost)
+    $poshSsh = Get-Module -ListAvailable -Name Posh-SSH |
+        Where-Object { $_.Version -ge [version]'3.0' } |
+        Sort-Object Version -Descending | Select-Object -First 1
+    if (-not $poshSsh) {
+        throw "Posh-SSH 3.0 or later not found. Install-Module Posh-SSH -Scope CurrentUser, or use -SkipCertificate."
     }
-    if (-not $PlinkPath -or -not (Test-Path $PlinkPath)) {
-        throw "plink.exe not found. Give its path with -PlinkPath, or use -SkipCertificate."
-    }
+    Import-Module $poshSsh -ErrorAction Stop
 }
 
 if (-not $Credential) {
     $Credential = Get-Credential -UserName 'root' -Message 'ESXi root credentials (same for all hosts)'
-}
-if (-not $SkipCertificate -and $Credential.GetNetworkCredential().Password.Contains('"')) {
-    throw 'The root password contains a double quote ("), which plink cannot receive reliably. Use -SkipCertificate.'
 }
 
 # Self-signed certs (and they will change during the run) -> ignore cert validation for this session
@@ -192,44 +212,29 @@ function Get-RemoteCertificate {
     }
 }
 
-function Invoke-Plink {
-    # Runs plink.exe. ErrorActionPreference is lowered locally because Windows PowerShell 5.1
-    # turns any stderr line of a native command into a terminating error when it is 'Stop'.
-    param([string[]]$Arguments)
-    $eap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try   { $out = & $PlinkPath @Arguments 2>&1 | ForEach-Object { "$_" } }
-    finally { $ErrorActionPreference = $eap }
-    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = @($out) }
-}
-
-function Get-PlinkBaseArgs {
-    param([pscredential]$Credential, [string]$HostKey)
-    $a = @('-ssh', '-batch', '-no-antispoof',
-           '-l', $Credential.UserName,
-           '-pw', $Credential.GetNetworkCredential().Password)
-    if ($HostKey) { $a += @('-hostkey', $HostKey) }
-    $a
-}
-
-function Get-EsxSshHostKey {
-    # First contact. With -batch, plink refuses an unknown (or changed) host key and prints
-    # its fingerprint: we read it and pin it with -hostkey for the following calls.
-    # Returns '' if the key is already trusted in the PuTTY cache.
-    param([string]$Server, [pscredential]$Credential)
-    $r = Invoke-Plink -Arguments ((Get-PlinkBaseArgs -Credential $Credential) + @($Server, 'exit'))
-    if ($r.ExitCode -eq 0) { return '' }
-    $text = $r.Output -join "`n"
-    if ($text -match '(SHA256:[A-Za-z0-9+/=]+)') { return $Matches[1] }
-    throw "plink could not connect to ${Server}: $text"
+function Open-EsxSsh {
+    # Opens a Posh-SSH session. The credential stays a PSCredential (never on a command line).
+    # The host key is accepted on first contact into an in-memory store only (nothing on disk).
+    param([string]$Server, [pscredential]$Credential, [int]$TimeoutSec)
+    $knownHosts = New-SSHMemoryKnownHost
+    $session = New-SSHSession -ComputerName $Server -Credential $Credential -KnownHost $knownHosts `
+        -AcceptKey -ConnectionTimeout $TimeoutSec -ErrorAction Stop -WarningAction SilentlyContinue
+    $key = @(Get-SSHTrustedHost -KnownHostStore $knownHosts -ErrorAction SilentlyContinue) | Select-Object -First 1
+    [pscustomobject]@{
+        Session     = $session
+        # Record shape differs between Posh-SSH versions: keep only key type + fingerprint values
+        Fingerprint = if ($key) {
+            (@($key.PSObject.Properties | Where-Object Name -match 'KeyName|Finger' | ForEach-Object Value) -join ' ').Trim()
+        } else { $null }
+    }
 }
 
 function Invoke-EsxSsh {
-    # Non-interactive SSH command through plink
-    param([string]$Server, [pscredential]$Credential, [string]$HostKey, [string]$Command, [switch]$NoThrow)
-    $r = Invoke-Plink -Arguments ((Get-PlinkBaseArgs -Credential $Credential -HostKey $HostKey) + @($Server, $Command))
-    if ($r.ExitCode -ne 0 -and -not $NoThrow) {
-        throw "SSH command failed (exit $($r.ExitCode)): $Command`n$($r.Output -join "`n")"
+    # Runs one command over an open Posh-SSH session
+    param($Session, [string]$Command, [int]$TimeoutSec = 120, [switch]$NoThrow)
+    $r = Invoke-SSHCommand -SSHSession $Session -Command $Command -TimeOut $TimeoutSec -ErrorAction Stop
+    if ($r.ExitStatus -ne 0 -and -not $NoThrow) {
+        throw "SSH command failed (exit $($r.ExitStatus)): $Command`n$((@($r.Output) + @($r.Error)) -join "`n")"
     }
     $r.Output
 }
@@ -251,6 +256,7 @@ foreach ($row in $hosts) {
     $vi       = $null
     $vmh      = $null
     $sshNeedsStop = $false     # we started TSM-SSH and still have to stop it
+    $sshFingerprint = $null
     $errors   = [System.Collections.Generic.List[string]]::new()
 
     Write-Host ""
@@ -262,6 +268,11 @@ foreach ($row in $hosts) {
         $vi  = Connect-VIServer -Server $server -Credential $Credential -ErrorAction Stop
         $vmh = Get-VMHost -Server $vi
         Write-Step $server "Connected ($($vmh.Version) build $($vmh.Build))"
+        # VCF 5.2.x = ESXi 8.0 U3, VCF 9.x = ESXi 9.x. Anything else is only a warning.
+        $ver = [version]$vmh.Version
+        if ($ver -lt [version]'8.0.3') {
+            Write-Step $server "WARNING: ESXi $($vmh.Version) is older than 8.0 U3, not supported by VCF 5.2 / 9.x. Check the VCF release notes (BOM)." Red
+        }
         #endregion
 
         #region 2. NTP
@@ -347,7 +358,7 @@ foreach ($row in $hosts) {
         }
         #endregion
 
-        #region 5-6. Certificate regeneration + Management Agents restart (SSH via plink)
+        #region 5-6. Certificate regeneration + Management Agents restart (SSH via Posh-SSH)
         if ($SkipCertificate) {
             Write-Step $server "Certificate regeneration / agents restart skipped (-SkipCertificate)" DarkYellow
         }
@@ -360,20 +371,28 @@ foreach ($row in $hosts) {
                 Start-Sleep -Seconds 3
             }
 
-            $hostKey = Get-EsxSshHostKey -Server $server -Credential $Credential
-            if ($hostKey) { Write-Step $server "SSH host key pinned for this run: $hostKey" }
+            $ssh = Open-EsxSsh -Server $server -Credential $Credential -TimeoutSec 30
+            $sshFingerprint = $ssh.Fingerprint
+            Write-Step $server "SSH connected, host key accepted for this run only: $sshFingerprint"
+            try {
+                # Backup current cert (in /tmp: kept until next reboot) + regenerate
+                Invoke-EsxSsh -Session $ssh.Session -TimeoutSec $SshTimeoutSec `
+                    -Command 'mkdir -p /tmp/certbak && cp -f /etc/vmware/ssl/rui.crt /etc/vmware/ssl/rui.key /tmp/certbak/ 2>/dev/null; echo ok' | Out-Null
+                Invoke-EsxSsh -Session $ssh.Session -TimeoutSec $SshTimeoutSec -Command '/sbin/generate-certificates' | Out-Null
+                Write-Step $server "Certificate regenerated (backup in /tmp/certbak)" Green
 
-            $ssh = @{ Server = $server; Credential = $Credential; HostKey = $hostKey }
-            Invoke-EsxSsh @ssh -Command 'echo ok' | Out-Null   # connectivity test
-
-            # Backup current cert (in /tmp: kept until next reboot) + regenerate
-            Invoke-EsxSsh @ssh -Command 'mkdir -p /tmp/certbak && cp -f /etc/vmware/ssl/rui.crt /etc/vmware/ssl/rui.key /tmp/certbak/ 2>/dev/null; echo ok' | Out-Null
-            Invoke-EsxSsh @ssh -Command '/sbin/generate-certificates' | Out-Null
-            Write-Step $server "Certificate regenerated (backup in /tmp/certbak)" Green
-
-            # Restart Management Agents in background (the API session will drop)
-            Invoke-EsxSsh @ssh -NoThrow -Command 'nohup /sbin/services.sh restart > /var/log/services-restart.log 2>&1 &' | Out-Null
-            Write-Step $server "Management Agents restart launched (services.sh restart)" Green
+                # Restart Management Agents in background (the API session will drop).
+                # stdin/stdout/stderr are detached so the SSH channel closes at once.
+                try {
+                    Invoke-EsxSsh -Session $ssh.Session -TimeoutSec 30 -NoThrow `
+                        -Command 'nohup /sbin/services.sh restart < /dev/null > /var/log/services-restart.log 2>&1 &' | Out-Null
+                }
+                catch { Write-Verbose "services.sh launch: $($_.Exception.Message)" }   # session may drop, expected
+                Write-Step $server "Management Agents restart launched (services.sh restart)" Green
+            }
+            finally {
+                Remove-SSHSession -SSHSession $ssh.Session -ErrorAction SilentlyContinue | Out-Null
+            }
             #endregion
 
             #region 7. Reconnect
@@ -472,6 +491,8 @@ foreach ($row in $hosts) {
             CertNotAfter  = $certNotAfter
             CertIssuer    = $certIssuer
             CN_Matches    = ($certCN -eq $fqdn)
+            EsxiVersion   = "$($vmh.Version) build $($vmh.Build)"
+            SshHostKey    = $sshFingerprint
             Errors        = ($errors -join ' | ')
         })
     }
