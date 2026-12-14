@@ -6,10 +6,20 @@
 .DESCRIPTION
   - Un groupe par code (ex: attribut "Application" = "SAP CRM" -> groupes "CA-Application-SAP"
     et "CA-Application-CRM") ; les codes sont separes par un espace (parametre -Separator)
-  - Regle de groupe en CONTAINS <code> par defaut (parametre -Operator)
+  - Regle de groupe par defaut : -Operator TOKEN = le code doit etre un element entier de la
+    liste (le groupe "AB1" ne prend PAS les VMs "AB12"). Le script genere 4 regles en OU,
+    avec des operateurs standards : EQ <code> | STARTS_WITH "<code> " | ENDS_WITH " <code>"
+    | CONTAINS " <code> " (separateur litteral -Delimiter, espace par defaut)
+    Autres valeurs : REGEX (une seule regle regex construite a partir de -Separator),
+    ou tout operateur Ops (CONTAINS, EQ, STARTS_WITH...) applique tel quel au code
   - Membership par regle de propriete + autoResolveMembership = true
     => les futures VMs avec la meme valeur entrent automatiquement dans le groupe
-  - Idempotent : un groupe deja existant (meme nom) est ignore
+  - Idempotent : un groupe deja existant (meme nom) est ignore, sauf avec -UpdateExisting :
+    ses regles sont alors remplacees par les regles calculees si elles different
+    (les inclusions/exclusions manuelles et les proprietes du groupe sont conservees)
+  - Noms de groupe nettoyes : "<Prefix>-<Attribute>-<code>", espaces et caracteres speciaux
+    remplaces par "_", "_" et "-" en double fusionnes. Deux codes qui donnent le meme nom
+    sont signales et seul le premier est traite
   - Type d'objet parametrable : VM vCenter classiques (VMWARE / VirtualMachine, par defaut)
     ou VMs d'un autre adaptateur, par ex. "Virtual Machine (aggregated)" de l'Aggregator Adapter
   - Compatible Windows PowerShell 5.1 et PowerShell 7+
@@ -23,6 +33,10 @@
 .EXAMPLE
   # VMs vCenter classiques
   .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.lab.local -Attribute Application -Discover -WhatIf
+
+.EXAMPLE
+  # Corriger les groupes crees avec l'ancienne regle CONTAINS (passage en TOKEN)
+  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.lab.local -Attribute Application -Discover -UpdateExisting -WhatIf
 
 .EXAMPLE
   # 1) trouver les cles du type "Virtual Machine (aggregated)"
@@ -55,8 +69,10 @@ param(
     # Groupe cree
     [string] $GroupKind = 'Environment',   # Environment, Function, ou un type perso
     [string] $Prefix    = 'CA',
-    [string] $Operator  = 'CONTAINS',      # CONTAINS (defaut, attribut multi-codes), EQ, STARTS_WITH...
+    [string] $Operator  = 'TOKEN',         # TOKEN (defaut, code exact dans la liste), REGEX, CONTAINS, EQ...
     [string] $Separator = '\s+',           # regex de separation des codes dans l'attribut (defaut : espace(s))
+    [string] $Delimiter = ' ',             # separateur litteral utilise par les regles TOKEN
+    [switch] $UpdateExisting,              # met a jour les regles des groupes deja existants
 
     # Modes utilitaires
     [switch] $ListAuthSources,
@@ -83,6 +99,10 @@ if ($createMode -and $Values -and $Discover) {
 }
 if (-not $PropertyKey -and $Attribute) {
     $PropertyKey = "summary|customTag:$Attribute|customTagValue"
+}
+$Operator = $Operator.ToUpperInvariant()
+if ($Operator -eq 'TOKEN' -and -not $Delimiter) {
+    throw "-Delimiter ne peut pas etre vide avec -Operator TOKEN."
 }
 
 # --- Gestion TLS (certificats auto-signes) ----------------------------------
@@ -153,6 +173,62 @@ function Get-PropertiesBulk {
         $r = Invoke-Ops -Method Get -Path '/resources/properties' -Query @{ resourceId = @($chunk) }
         foreach ($vm in $r.resourcePropertiesList) { $vm }
     }
+}
+
+function Get-CleanName {
+    # Garde lettres, chiffres, '.', '_' et '-' ; le reste (espaces, / \ : * ? ...) devient '_'
+    param([string] $Text)
+    $t = ([string]$Text).Trim() -replace '[^\p{L}\p{N}._-]+', '_'
+    $t = $t -replace '_{2,}', '_' -replace '-{2,}', '-'
+    return $t.Trim('_', '-', '.')
+}
+
+function New-GroupRules {
+    # Regles de membership pour un code. Plusieurs regles = OU ; plusieurs conditions dans une regle = ET
+    param([string] $Code)
+    $conds = switch ($Operator) {
+        'TOKEN' {
+            # Le code doit etre un element entier de la liste : "AB1" ne matche pas "AB12"
+            [pscustomobject]@{ Op = 'EQ';          Val = $Code }
+            [pscustomobject]@{ Op = 'STARTS_WITH'; Val = "$Code$Delimiter" }
+            [pscustomobject]@{ Op = 'ENDS_WITH';   Val = "$Delimiter$Code" }
+            [pscustomobject]@{ Op = 'CONTAINS';    Val = "$Delimiter$Code$Delimiter" }
+        }
+        'REGEX' {
+            # Ancre complete : fonctionne que le moteur fasse un "matches" ou un "find"
+            $c = [regex]::Escape($Code)
+            [pscustomobject]@{ Op = 'REGEX'; Val = "^(.*$Separator)?$c($Separator.*)?$" }
+        }
+        default {
+            [pscustomobject]@{ Op = $Operator; Val = $Code }
+        }
+    }
+    foreach ($c in @($conds)) {
+        @{
+            resourceKindKey        = @{ resourceKind = $VmResourceKind; adapterKind = $VmAdapterKind }
+            propertyConditionRules = @(@{ key = $PropertyKey; stringValue = $c.Val; compareOperator = $c.Op })
+        }
+    }
+}
+
+function Get-RuleSignature {
+    # Representation texte stable d'un jeu de regles, pour comparer l'existant et le calcule
+    param($Rules)
+    $sigs = foreach ($r in @($Rules)) {
+        if ($null -eq $r) { continue }
+        $rk = $r.resourceKindKey
+        $conds = @(foreach ($p in @($r.propertyConditionRules)) {
+            if ($null -ne $p) { '{0}|{1}|{2}' -f $p.key, $p.compareOperator, $p.stringValue }
+        }) | Sort-Object -CaseSensitive
+        # Toute autre condition (stat, nom, relation, tag) rend la regle differente
+        $other = 0
+        foreach ($n in 'statConditionRules', 'resourceNameConditionRules',
+                       'relationshipConditionRules', 'resourceTagConditionRules') {
+            $other += @($r.$n | Where-Object { $null -ne $_ }).Count
+        }
+        '{0}/{1}:{2}#{3}' -f $rk.adapterKind, $rk.resourceKind, ($conds -join '&'), $other
+    }
+    return (@($sigs) | Sort-Object -CaseSensitive) -join ' || '
 }
 
 $script:Headers = @{ Accept = 'application/json' }
@@ -248,6 +324,9 @@ try {
         }
     }
 
+    # Normalisation des codes : decoupe sur -Separator, trim, suppression des vides et doublons
+    $Values = @($Values | ForEach-Object { [string]$_ -split $Separator } |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object -Unique -CaseSensitive)
     if (-not $Values) { Write-Warning "Aucune valeur a traiter."; return }
 
     # CONTAINS est une recherche de sous-chaine : le code "AB1" matche aussi "AB12".
@@ -255,18 +334,62 @@ try {
         foreach ($a in $Values) {
             $over = @($Values | Where-Object { $_ -ne $a -and $_ -like "*$a*" })
             if ($over.Count) {
-                Write-Warning "Le groupe du code '$a' contiendra aussi les VMs des codes : $($over -join ', ')"
+                Write-Warning "Le groupe du code '$a' contiendra aussi les VMs des codes : $($over -join ', ') (utilise -Operator TOKEN)"
             }
         }
     }
+    Write-Host "Regle : $Operator"
+
+    $seenNames = @{}   # insensible a la casse : detecte les collisions apres nettoyage
+    $stats = [ordered]@{ crees = 0; maj = 0; inchanges = 0; ignores = 0 }
 
     foreach ($v in $Values) {
-        $name = "$Prefix-$Attribute-$v"
+        $name = @(@($Prefix, $Attribute, $v) | ForEach-Object { Get-CleanName $_ } | Where-Object { $_ }) -join '-'
+        if ($seenNames.ContainsKey($name)) {
+            Write-Warning "Code '$v' ignore : nom '$name' deja utilise par le code '$($seenNames[$name])'."
+            $stats.ignores++
+            continue
+        }
+        $seenNames[$name] = $v
+        $rules = @(New-GroupRules -Code $v)
+        $desc  = "$VmResourceKind : $PropertyKey $Operator '$v'"
 
         $existing = Invoke-Ops -Method Get -Path '/resources' -Query @{
             name = $name; resourceKind = $GroupKind; adapterKind = 'Container' }
-        if ($existing.resourceList | Where-Object { $_.resourceKey.name -eq $name }) {
-            Write-Host "[skip]  $name existe deja" -ForegroundColor DarkGray
+        $match = @($existing.resourceList | Where-Object { $_.resourceKey.name -eq $name }) | Select-Object -First 1
+
+        if ($match) {
+            if (-not $UpdateExisting) {
+                Write-Host "[skip]  $name existe deja (-UpdateExisting pour mettre a jour la regle)" -ForegroundColor DarkGray
+                $stats.ignores++
+                continue
+            }
+            $grp = Invoke-Ops -Method Get -Path "/resources/groups/$($match.identifier)"
+            $md  = $grp.membershipDefinition
+            if ((Get-RuleSignature $md.rules) -ceq (Get-RuleSignature $rules)) {
+                Write-Host "[ok]    $name regle deja a jour" -ForegroundColor DarkGray
+                $stats.inchanges++
+                continue
+            }
+            Write-Verbose "Ancienne regle : $(Get-RuleSignature $md.rules)"
+            Write-Verbose "Nouvelle regle : $(Get-RuleSignature $rules)"
+            $body = @{
+                id                    = $(if ($grp.id) { $grp.id } else { $match.identifier })
+                resourceKey           = $grp.resourceKey
+                autoResolveMembership = $true
+                membershipDefinition  = @{
+                    includedResources         = @($md.includedResources | Where-Object { $null -ne $_ })
+                    excludedResources         = @($md.excludedResources | Where-Object { $null -ne $_ })
+                    'custom-group-properties' = @($md.'custom-group-properties' | Where-Object { $null -ne $_ })
+                    rules                     = $rules
+                }
+            }
+            if ($grp.policy) { $body.policy = $grp.policy }
+            if ($PSCmdlet.ShouldProcess($name, "Mettre a jour la regle du custom group ($desc)")) {
+                Invoke-Ops -Method Put -Path '/resources/groups' -Body $body | Out-Null
+                Write-Host "[maj]   $name  id=$($body.id)" -ForegroundColor Yellow
+            }
+            $stats.maj++
             continue
         }
 
@@ -277,19 +400,19 @@ try {
                 includedResources         = @()
                 excludedResources         = @()
                 'custom-group-properties' = @()
-                rules = @(@{
-                    resourceKindKey = @{ resourceKind = $VmResourceKind; adapterKind = $VmAdapterKind }
-                    propertyConditionRules = @(@{
-                        key = $PropertyKey; stringValue = $v; compareOperator = $Operator })
-                })
+                rules                     = $rules
             }
         }
 
-        if ($PSCmdlet.ShouldProcess($name, "Creer custom group ($VmResourceKind : $PropertyKey $Operator '$v')")) {
+        if ($PSCmdlet.ShouldProcess($name, "Creer custom group ($desc)")) {
             $res = Invoke-Ops -Method Post -Path '/resources/groups' -Body $body
             Write-Host "[cree]  $name  id=$($res.id)" -ForegroundColor Green
         }
+        $stats.crees++
     }
+    $mode = if ($WhatIfPreference) { 'Bilan (simulation -WhatIf)' } else { 'Bilan' }
+    Write-Host ("{4} : {0} cree(s), {1} mis a jour, {2} deja a jour, {3} ignore(s)" -f
+        $stats.crees, $stats.maj, $stats.inchanges, $stats.ignores, $mode)
 }
 finally {
     if ($useOpsToken) {
