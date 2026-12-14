@@ -3,8 +3,10 @@
 Creates **dynamic** custom groups in VCF Operations based on the value of a vCenter custom attribute set on VMs.
 
 - One group per code. An attribute can hold several codes separated by spaces (`-Separator`).
-- Group rule: property condition `CONTAINS <code>` (default, `-Operator`), with `autoResolveMembership`, so future VMs join automatically.
-- Idempotent: existing groups (same name) are skipped.
+- Group rule (`-Operator TOKEN`, default): the code must be a whole item of the list, so group `AB1` does **not** pick up VMs tagged `AB12`. Built from four OR'ed rules using standard operators: `EQ <code>`, `STARTS_WITH "<code> "`, `ENDS_WITH " <code>"`, `CONTAINS " <code> "` (literal delimiter `-Delimiter`, space by default). `autoResolveMembership` is on, so future VMs join automatically.
+- Other rule modes: `-Operator REGEX` (one regex rule built from `-Separator`), or any VCF Operations operator (`CONTAINS`, `EQ`, `STARTS_WITH`...) applied to the code as is.
+- Idempotent: existing groups (same name) are skipped. With `-UpdateExisting`, their rules are replaced by the computed ones when they differ; manual includes/excludes and group properties are kept.
+- Clean group names: `<Prefix>-<Attribute>-<code>`, with spaces and special characters replaced by `_` and doubled `_`/`-` merged. When two codes give the same name, only the first one is processed and a warning is shown.
 - Member object type is configurable: vCenter VMs (`VMWARE` / `VirtualMachine`, default) or another adapter, e.g. *Virtual Machine (aggregated)* from the Aggregator Adapter.
 - Authentication: local, Active Directory / LDAP (`-AuthSource`) or VCF 9 VIDB token (`-VidbToken`).
 
@@ -23,10 +25,18 @@ Creates **dynamic** custom groups in VCF Operations based on the value of a vCen
     -VmAdapterKind '<AdapterKind>' -VmResourceKind '<ResourceKind>' -PropertyKey '<key>' -WhatIf
 ```
 
+Fix groups created with the old `CONTAINS` rule:
+
+```powershell
+.\New-VcfOpsCustomGroups.ps1 -OpsHost <ops.fqdn> -AuthSource <Source> -Attribute <Name> -Discover -UpdateExisting -WhatIf
+```
+
 Use `-Values A,B,C` instead of `-Discover` to create groups for specific codes only (comma-separated).
 Add `-SkipCertificateCheck` for self-signed certificates and `-ListAuthSources` to list authentication sources.
 
 ## Notes
 
-- `CONTAINS` is a substring match: code `AB1` also matches `AB12`. The script warns when discovered codes overlap.
+- `CONTAINS` is a substring match: code `AB1` also matches `AB12`. The script warns when codes overlap; use the default `TOKEN` mode instead.
+- `-UpdateExisting` replaces **all** rules of the group, including rules added by hand in the UI. Run with `-WhatIf` and `-Verbose` first to see the old and new rules.
+- Group names are now cleaned: a code with special characters (e.g. `SAP/X`) gives a new name (`SAP_X`), so a group created by an older version under the raw name is not found and a new one is created.
 - Default property key for vCenter VMs: `summary|customTag:<Attribute>|customTagValue`.
