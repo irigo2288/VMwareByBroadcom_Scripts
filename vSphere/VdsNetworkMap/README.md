@@ -3,9 +3,9 @@
 Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.1 (see [Changelog](#changelog))
+- **Version:** 1.0.2 (see [Changelog](#changelog))
 - **Targets:** VCF 5.2 (vCenter / ESXi 8.0 U3) and VCF 9.x (vCenter / ESXi 9.x)
-- **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 fixes the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
+- **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 and 1.0.2 fix the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
 
 ## What it does
 
@@ -97,7 +97,7 @@ At the end, the console shows a `VMHost / Vmnic / Switch / Uplink / NeighborSwit
 To check in a lab before relying on the report:
 
 - **LLDP TLV key names.** ESXi returns LLDP data as key/value pairs; the script looks for `System Name`, `Port Description`, `Management Address`, `System Description` and a few VLAN key spellings. If a column stays empty, the value is still in `LldpRawParameters`: give the key name and the script can be adjusted.
-- **NSX TEP VMkernel adapters** (`vmk10`, `vmk11` on the `vxlan` stack) are expected in `Config.Network.Vnic` with a distributed port; their `Services` column can be empty because NSX does not register them as a vSphere service.
+- **NSX TEP VMkernel adapters** (`vmk10`, `vmk11` on the `vxlan` stack) sit on a distributed port with no port group: `PortGroup` shows `(port <key>, no port group)` and `Vlan` / teaming stay empty (the TEP VLAN is set in the NSX uplink profile). `Services` can be empty because NSX does not register them as a vSphere service.
 - **Per-port overrides.** The VLAN and teaming shown for a VMkernel adapter come from its port group defaults; a VLAN or teaming override on the individual distributed port is not read.
 - **Several vCenters.** The script works on one vCenter: `-vCenterServer`, otherwise the default connection. Run it once per vCenter (management and each workload domain in VCF).
 - **IPv6** addresses of VMkernel adapters are not exported.
@@ -106,5 +106,6 @@ To check in a lab before relying on the report:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.2 | 2026-12-15 | Fix: `Index operation failed` for VMkernel adapters on a distributed port without port group (NSX TEP `vmk10` / `vmk11`); `PortGroup` then shows `(port <key>, no port group)` |
 | 1.0.1 | 2026-12-15 | Fix: reading the VDS failed (property path into a VDS subtype), which caused an error and left the PortGroups report empty and the VDS version / discovery columns blank. Fix: `Cluster` column showed `System.String[]`. Empty reports are no longer written |
 | 1.0.0 | 2026-12-15 | First version: vmnic / VDS uplink mapping, CDP and LLDP neighbors, VMkernel adapters, distributed port groups, CSV export |

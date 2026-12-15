@@ -63,8 +63,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.1
+    Version : 1.0.2
     Changelog:
+      1.0.2 (2026-12-15) - Fix: "Index operation failed" for VMkernel adapters on a distributed
+                           port without port group (NSX TEP vmk10 / vmk11).
       1.0.1 (2026-12-15) - Fix: VDS read failed (invalid property path), which left the VDS
                            version / discovery columns and the PortGroups report empty.
                            Fix: Cluster column showed System.String[].
@@ -446,10 +448,12 @@ foreach ($vmh in $vmHosts) {
         if ($spec.DistributedVirtualPort) {
             $dvp = $spec.DistributedVirtualPort
             $swType = "VDS"
-            $vds = $vdsByUuid[$dvp.SwitchUuid]
-            $swName = if ($vds) { $vds.Name } else { $dvp.SwitchUuid }
-            $pg = $dvpgByKey[$dvp.PortgroupKey]
-            $pgName = if ($pg) { $pg.Name } else { $dvp.PortgroupKey }
+            # PortgroupKey is empty when the adapter is on a port with no distributed port group,
+            # e.g. NSX TEP adapters (vmk10, vmk11) on a VDS prepared for NSX
+            $vds = if ($dvp.SwitchUuid) { $vdsByUuid[$dvp.SwitchUuid] } else { $null }
+            $swName = if ($vds) { $vds.Name } else { "$($dvp.SwitchUuid)" }
+            $pg = if ($dvp.PortgroupKey) { $dvpgByKey[$dvp.PortgroupKey] } else { $null }
+            $pgName = if ($pg) { $pg.Name } elseif ($dvp.PortgroupKey) { $dvp.PortgroupKey } elseif ($dvp.PortKey) { "(port $($dvp.PortKey), no port group)" } else { "(no port group)" }
             $pgInfo = Get-DvpgInfo $pg
             $vlan = $pgInfo.Vlan; $teaming = $pgInfo.Teaming; $active = $pgInfo.ActiveUplinks; $standby = $pgInfo.StandbyUplinks
         } elseif ($spec.OpaqueNetwork) {
