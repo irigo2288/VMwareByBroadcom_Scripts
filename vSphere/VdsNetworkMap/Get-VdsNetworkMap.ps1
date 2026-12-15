@@ -63,8 +63,12 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.0.1
     Changelog:
+      1.0.1 (2026-12-15) - Fix: VDS read failed (invalid property path), which left the VDS
+                           version / discovery columns and the PortGroups report empty.
+                           Fix: Cluster column showed System.String[].
+                           Empty reports are no longer written as BOM-only files.
       1.0.0 (2026-12-15) - First version: vmnic / VDS uplink mapping, CDP and LLDP neighbors,
                            VMkernel adapters, distributed port groups, CSV export.
 
@@ -215,17 +219,25 @@ foreach ($cv in (Get-View -Server $server -ViewType ClusterComputeResource -Prop
     foreach ($h in $cv.Host) { $clusterByHost[$h.Value] = $cv.Name }
 }
 
-# VDS (by UUID) and distributed port groups (by key), read once
-$vdsByUuid = @{}
+# VDS (by UUID) and distributed port groups (by key), read once.
+# "Config" is read whole: LinkDiscoveryProtocolConfig only exists on the VMware VDS subtype
+# (VMwareDVSConfigInfo), and a property path into a subtype is rejected by vCenter.
+$vdsByUuid  = @{}
 $vdsByMoRef = @{}
-foreach ($dv in (Get-View -Server $server -ViewType VmwareDistributedVirtualSwitch -Property Name, Uuid, Config.LinkDiscoveryProtocolConfig, Config.MaxMtu, Summary.ProductInfo.Version)) {
-    $vdsByUuid[$dv.Uuid] = $dv
-    $vdsByMoRef[$dv.MoRef.Value] = $dv
+$dvpgByKey  = @{}
+try {
+    foreach ($dv in (Get-View -Server $server -ViewType VmwareDistributedVirtualSwitch -Property Name, Uuid, Config, Summary.ProductInfo -ErrorAction Stop)) {
+        $vdsByUuid[$dv.Uuid] = $dv
+        $vdsByMoRef[$dv.MoRef.Value] = $dv
+    }
+    foreach ($pg in (Get-View -Server $server -ViewType DistributedVirtualPortgroup -Property Name, Key, Config -ErrorAction Stop)) {
+        $dvpgByKey[$pg.Key] = $pg
+    }
+} catch {
+    Write-Log "Cannot read the distributed switches / port groups: $_" "ERROR"
+    exit 1
 }
-$dvpgByKey = @{}
-foreach ($pg in (Get-View -Server $server -ViewType DistributedVirtualPortgroup -Property Name, Key, Config.DistributedVirtualSwitch, Config.DefaultPortConfig, Config.Uplink, Config.BackingType, Config.LogicalSwitchUuid)) {
-    $dvpgByKey[$pg.Key] = $pg
-}
+Write-Log "$($vdsByUuid.Count) VDS and $($dvpgByKey.Count) distributed port group(s) found"
 
 function Get-DvpgInfo {
     param($Pg)
@@ -276,7 +288,7 @@ foreach ($vmh in $vmHosts) {
     }
 
     Write-Log "Processing host: $($vmh.Name)"
-    $clusterName = if ($clusterByHost.ContainsKey($vmh.ExtensionData.MoRef.Value)) { $clusterByHost[$vmh.ExtensionData.MoRef.Value] } else { "(standalone)" }
+    $hostCluster = if ($clusterByHost.ContainsKey($vmh.ExtensionData.MoRef.Value)) { $clusterByHost[$vmh.ExtensionData.MoRef.Value] } else { "(standalone)" }
 
     try {
         $hv  = Get-View -Server $server -Id $vmh.ExtensionData.MoRef -Property $hostProps -ErrorAction Stop
@@ -360,7 +372,7 @@ foreach ($vmh in $vmHosts) {
         $source = if ($cdpDevId) { "CDP" } elseif ($lldp) { "LLDP" } else { "" }
 
         $uplinkReport.Add([PSCustomObject][ordered]@{
-            Cluster               = $clusterName
+            Cluster               = $hostCluster
             VMHost                = $vmh.Name
             Vmnic                 = $p.Device
             Mac                   = $p.Mac
@@ -454,7 +466,7 @@ foreach ($vmh in $vmHosts) {
         }
 
         $vmkReport.Add([PSCustomObject][ordered]@{
-            Cluster        = $clusterName
+            Cluster        = $hostCluster
             VMHost         = $vmh.Name
             Vmk            = $vnic.Device
             Services       = if ($servicesByVmk.ContainsKey($vnic.Device)) { ($servicesByVmk[$vnic.Device] | Sort-Object -Unique) -join "," } else { "" }
@@ -513,14 +525,21 @@ $uplinkCsv = Join-Path $OutputFolder "$FilePrefix-Uplinks.csv"
 $vmkCsv    = Join-Path $OutputFolder "$FilePrefix-VMkernel.csv"
 $pgCsv     = Join-Path $OutputFolder "$FilePrefix-PortGroups.csv"
 
-$uplinkReport | Export-Csv -Path $uplinkCsv -NoTypeInformation -Encoding UTF8 -Delimiter ";"
-$vmkReport    | Export-Csv -Path $vmkCsv    -NoTypeInformation -Encoding UTF8 -Delimiter ";"
-$pgReport     | Export-Csv -Path $pgCsv     -NoTypeInformation -Encoding UTF8 -Delimiter ";"
+foreach ($export in @(
+        @{ Rows = $uplinkReport; Path = $uplinkCsv; Name = "Uplinks" },
+        @{ Rows = $vmkReport;    Path = $vmkCsv;    Name = "VMkernel" },
+        @{ Rows = $pgReport;     Path = $pgCsv;     Name = "PortGroups" })) {
+    if ($export.Rows.Count -eq 0) {
+        Write-Log "$($export.Name): no rows, file not written." "WARN"
+        continue
+    }
+    $export.Rows | Export-Csv -Path $export.Path -NoTypeInformation -Encoding UTF8 -Delimiter ";"
+}
 
 $uplinkReport |
     Where-Object { $_.SwitchType -ne "Unused" -or $_.LinkUp } |
     Format-Table VMHost, Vmnic, LinkUp, SpeedMb, Switch, Uplink, NeighborSource, NeighborSwitch, NeighborPort -AutoSize |
-    Out-Host
+    Out-String | Write-Host
 
 $noNeighbor = @($uplinkReport | Where-Object { $_.LinkUp -and -not $_.NeighborSource })
 
@@ -535,8 +554,8 @@ Write-Log "Distributed PGs     : $($pgReport.Count) on $($vdsInScope.Count) VDS"
 if ($noNeighbor.Count -gt 0) {
     Write-Log "Link up without CDP/LLDP neighbor: $($noNeighbor.Count) vmnic(s). Check the VDS discovery protocol (Listen/Both) and the physical switch config." "WARN"
 }
-Write-Log "Uplinks report      : $(Resolve-Path $uplinkCsv)" "SUCCESS"
-Write-Log "VMkernel report     : $(Resolve-Path $vmkCsv)" "SUCCESS"
-Write-Log "Port groups report  : $(Resolve-Path $pgCsv)" "SUCCESS"
+foreach ($f in @($uplinkCsv, $vmkCsv, $pgCsv)) {
+    if (Test-Path $f) { Write-Log "Report              : $(Resolve-Path $f)" "SUCCESS" }
+}
 
 #endregion

@@ -3,9 +3,9 @@
 Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog))
+- **Version:** 1.0.1 (see [Changelog](#changelog))
 - **Targets:** VCF 5.2 (vCenter / ESXi 8.0 U3) and VCF 9.x (vCenter / ESXi 9.x)
-- **Status:** first version, not yet run against a real vCenter: see [Assumptions to check](#assumptions-to-check).
+- **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 fixes the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
 
 ## What it does
 
@@ -88,6 +88,8 @@ Connect-VIServer vcenter.example.local
 
 `Switch`, `PortGroup`, `UplinkPortGroup`, `Backing` (`standard` or `nsx`), `Vlan` (`VLAN 100`, `Trunk 0-4094`, `PVLAN 200`, `None`, `NSX segment`), `Teaming`, `ActiveUplinks`, `StandbyUplinks`, `NsxSegmentId`, `Key`
 
+A report with no rows (for example no VDS in scope) is not written; a warning says so.
+
 At the end, the console shows a `VMHost / Vmnic / Switch / Uplink / NeighborSwitch / NeighborPort` table and a summary, with a warning for vmnics that are up but have no CDP/LLDP neighbor.
 
 ## Assumptions to check
@@ -104,4 +106,5 @@ To check in a lab before relying on the report:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.1 | 2026-12-15 | Fix: reading the VDS failed (property path into a VDS subtype), which caused an error and left the PortGroups report empty and the VDS version / discovery columns blank. Fix: `Cluster` column showed `System.String[]`. Empty reports are no longer written |
 | 1.0.0 | 2026-12-15 | First version: vmnic / VDS uplink mapping, CDP and LLDP neighbors, VMkernel adapters, distributed port groups, CSV export |
