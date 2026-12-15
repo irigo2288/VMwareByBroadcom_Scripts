@@ -3,6 +3,9 @@
 Prepares freshly installed **standalone ESXi hosts** (no vCenter) to be **commissioned in VMware Cloud Foundation (VCF)**.
 It applies the minimum host settings the commissioning checks need, and regenerates the self-signed certificate so that its CN matches the host FQDN.
 
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.1.1 (see [Changelog](#changelog))
+
 **Targets:** VCF 5.2.x (ESXi 8.0 Update 3) and VCF 9.x (ESXi 9.x, tested on 9.1.2). The script warns when a host is older than ESXi 8.0 U3.
 
 ## What it does
@@ -114,3 +117,11 @@ Check before commissioning in VCF:
 - Removing an uplink and restarting the Management Agents cause a short network interruption. Run it on hosts with no running VMs.
 - The certificate backup in `/tmp/certbak` is lost at the next reboot.
 - The script does not cover the other VCF commissioning prerequisites (vSAN disks, network pools, VLANs, hardware compatibility...).
+
+## Changelog
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.1.1 | 2026-12-15 | Documentation: author, version and changelog added. No code change |
+| 1.1.0 | 2026-12-14 | SSH steps use Posh-SSH (PSCredential, in-memory known-host store) instead of `plink -pw`; VCF 5.2 / ESXi 8.0 U3 target; help header fixed |
+| 1.0.0 | 2026-12-14 | First version: NTP, DNS / FQDN, single vSwitch uplink, certificate regenerated with CN = FQDN, Management Agents restart, CSV report |

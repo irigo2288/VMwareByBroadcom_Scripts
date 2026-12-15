@@ -2,9 +2,11 @@
 
 Interactive generator of the JSON spec used to **stretch a vSAN cluster** across two availability zones in **VMware Cloud Foundation 9.x**, for a management domain or a workload domain cluster.
 
-The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file that he then sends himself to the SDDC Manager API.
+The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file to send to the SDDC Manager API.
 
-**Status:** first version. The JSON was checked against the VCF 9.0 API reference, but it has not yet been sent to a real SDDC Manager: see [Assumptions to check](#assumptions-to-check).
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.1.1 (see [Changelog](#changelog))
+- **Status:** first version. The JSON was checked against the VCF 9.0 API reference, but it has not yet been sent to a real SDDC Manager: see [Assumptions to check](#assumptions-to-check).
 
 ## What it does
 
@@ -130,3 +132,11 @@ To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 - [Validate Cluster Update Spec (POST /v1/clusters/{id}/validations) - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/v1/clusters/id/validations/post/)
 - [Stretch a vSAN ESA or OSA Cluster Using the SDDC Manager API - VCF 9.0](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-0/building-your-private-cloud-infrastructure/stretching-clusters/stretch-a-cluster.html)
 - [KB 441228 - Stretching a vSAN cluster across two AZs with LACP (VCF 9.1)](https://knowledge.broadcom.com/external/article/441228/stretching-a-vsan-cluster-across-two-ava.html)
+
+## Changelog
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.1.1 | 2026-12-15 | Documentation: author, version and changelog added. No code change |
+| 1.1.0 | 2026-12-14 | Asks the number of vDS and uplinks per vDS; NSX uplink subsets and single-uplink teaming handled |
+| 1.0.0 | 2026-12-14 | First version: interactive `clusterStretchSpec` JSON generator (management / workload domain, with or without NSX overlay) |

@@ -14,7 +14,7 @@
         PATCH /v1/clusters/{id}               (run the stretch)
 
     The script does NOT connect to SDDC Manager, vCenter or NSX: every value is typed by hand.
-    The engineer sends the JSON himself (API Explorer in VCF Operations > Developer Center, or
+    The engineer sends the JSON (API Explorer in VCF Operations > Developer Center, or
     any REST client).
 
     Covered cases:
@@ -44,6 +44,15 @@
     Asks all the questions and shows the JSON, but writes no file.
 
 .NOTES
+    Author       : Valentin Collin (valentin@vcollin.com)
+    Version      : 1.1.1
+    Changelog:
+      1.1.1 (2026-12-15) - Documentation: author, version and changelog added. No code change.
+      1.1.0 (2026-12-14) - Asks the number of vDS and uplinks per vDS; NSX uplink subsets and
+                           single-uplink teaming handled.
+      1.0.0 (2026-12-14) - First version: interactive clusterStretchSpec JSON generator
+                           (management / workload domain, with or without NSX overlay).
+
     Target       : VMware Cloud Foundation 9.x (SDDC Manager API 9.0 and later)
     Requirements : Windows PowerShell 5.1 or PowerShell 7+. No module needed (no PowerCLI
                    cmdlet is called: the script only builds a JSON file).

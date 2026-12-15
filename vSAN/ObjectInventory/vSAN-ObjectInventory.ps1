@@ -26,6 +26,22 @@
 
 .EXAMPLE
     .\vSAN-ObjectInventory.ps1 -vCenterServer vcenter.lab.local -OutputPath "C:\Reports\vsan-report.csv"
+
+.EXAMPLE
+    # Reuse an existing vCenter session, all vSAN clusters
+    Connect-VIServer vcenter.lab.local
+    .\vSAN-ObjectInventory.ps1
+
+.NOTES
+    Author  : Valentin Collin (valentin@vcollin.com)
+    Version : 1.0.1
+    Changelog:
+      1.0.1 (2026-12-15) - Documentation: author, version and changelog added. No code change.
+      1.0.0 (2026-12-14) - First version: vSAN objects with SPBM policy and compliance,
+                           orphaned / unmapped objects, CSV export.
+
+    Requires PowerCLI (VCF.PowerCLI or VMware.PowerCLI), Windows PowerShell 5.1 or PowerShell 7+.
+    Read-only: no vSAN object is changed or deleted.
 #>
 
 [CmdletBinding()]
