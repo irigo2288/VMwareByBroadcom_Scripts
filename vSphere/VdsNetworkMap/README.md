@@ -1,0 +1,111 @@
+# Get-VdsNetworkMap.ps1
+
+Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
+
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.0.2 (see [Changelog](#changelog))
+- **Targets:** VCF 5.2 (vCenter / ESXi 8.0 U3) and VCF 9.x (vCenter / ESXi 9.x)
+- **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 and 1.0.2 fix the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
+
+## What it does
+
+Scope: the whole vCenter (default), one or more clusters (`-ClusterName`) or one or more hosts (`-VMHostName`).
+
+| # | Step | How |
+|---|---|---|
+| 1 | Connect to vCenter (or reuse the current connection) | PowerCLI `Connect-VIServer` |
+| 2 | Read every VDS and distributed port group once | `Get-View -ViewType VmwareDistributedVirtualSwitch / DistributedVirtualPortgroup` |
+| 3 | For each host (Connected or Maintenance): read the network config | `HostSystem.Config.Network` |
+| 4 | Map each vmnic to its VDS + uplink name (`uplink1`...), its Standard vSwitch, or `Unused` | `ProxySwitch.Spec.Backing.PnicSpec` + `ProxySwitch.UplinkPort` |
+| 5 | Get the CDP / LLDP neighbor of each vmnic | `HostNetworkSystem.QueryNetworkHint` (`PhysicalNicCdpInfo`, `LinkLayerDiscoveryProtocolInfo`) |
+| 6 | List the VMkernel adapters with switch, port group, VLAN, IP, gateway, MTU, TCP/IP stack and services | `Config.Network.Vnic` + `Config.VirtualNicManagerInfo` |
+| 7 | List the distributed port groups of the VDS used by the hosts in scope | VLAN / trunk / PVLAN / NSX segment, teaming, active and standby uplinks |
+| 8 | Export 3 CSV files (`;` delimiter, UTF-8), show a host / vmnic / neighbor table and a summary | `Export-Csv` |
+
+The script is **read-only**: nothing is changed on vCenter, the hosts or the switches.
+
+## Requirements
+
+- **PowerCLI**: `Install-Module VCF.PowerCLI` (or `VMware.PowerCLI`)
+- Windows PowerShell 5.1 or PowerShell 7+
+- A vCenter account with read access (read-only role is enough)
+- To get neighbors:
+  - VDS: discovery protocol set to **CDP or LLDP** with operation **Listen** or **Both** (VDS settings > Discovery protocol). A VDS uses only one of the two protocols at a time.
+  - Standard vSwitch: CDP only (`esxcli network vswitch standard set -c listen|both`).
+  - The physical switch must send CDP or LLDP on the port.
+
+## Usage
+
+```powershell
+# Whole vCenter
+.\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local
+
+# One cluster
+.\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local -ClusterName "wld01-cl01"
+
+# Several clusters, with a wildcard
+.\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local -ClusterName "mgmt*", "wld01-cl01"
+
+# One host, reusing an existing connection, custom output folder
+Connect-VIServer vcenter.example.local
+.\Get-VdsNetworkMap.ps1 -VMHostName "esx01.example.local" -OutputFolder C:\Reports
+
+# Fixed file names (e.g. for a scheduled task)
+.\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local -OutputFolder C:\Reports -FilePrefix "wld01-network"
+```
+
+`-ClusterName` and `-VMHostName` cannot be used together.
+
+## Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `-vCenterServer` | prompt | vCenter FQDN or IP. Not needed if already connected |
+| `-ClusterName` | all hosts | Clusters to process (wildcards accepted) |
+| `-VMHostName` | all hosts | Hosts to process, as named in vCenter (wildcards accepted) |
+| `-OutputFolder` | `.` | Folder for the CSV files, created if missing |
+| `-FilePrefix` | `VdsNetworkMap-<yyyyMMdd-HHmmss>` | File name prefix |
+
+## Output
+
+### `<prefix>-Uplinks.csv`: one row per host vmnic
+
+| Columns | Content |
+|---|---|
+| `Cluster`, `VMHost`, `Vmnic`, `Mac`, `LinkUp`, `SpeedMb`, `FullDuplex`, `Driver`, `PciSlot` | Physical NIC |
+| `SwitchType` (`VDS`, `vSS`, `Unused`), `Switch`, `SwitchVersion`, `SwitchMtu`, `Uplink`, `DiscoveryConfig` | Virtual switch side. `DiscoveryConfig` is `protocol/operation`, e.g. `lldp/both` |
+| `NeighborSource`, `NeighborSwitch`, `NeighborPort`, `NeighborMgmtAddress` | Short view: CDP when present, otherwise LLDP |
+| `CdpDeviceId`, `CdpPortId`, `CdpPlatform`, `CdpSoftwareVersion`, `CdpMgmtAddress`, `CdpNativeVlan`, `CdpMtu`, `CdpSystemName`, `CdpLocation` | Full CDP data |
+| `LldpChassisId`, `LldpPortId`, `LldpSystemName`, `LldpPortDescription`, `LldpMgmtAddress`, `LldpPortVlan`, `LldpSystemDescription`, `LldpRawParameters` | Full LLDP data. `LldpRawParameters` holds every TLV received, as `key=value \| ...` |
+
+### `<prefix>-VMkernel.csv`: one row per host VMkernel adapter
+
+`Cluster`, `VMHost`, `Vmk`, `Services` (e.g. `management`, `vmotion`, `vsan`, `vSphereReplication`...), `TcpIpStack`, `SwitchType`, `Switch`, `PortGroup`, `Vlan`, `Teaming`, `ActiveUplinks`, `StandbyUplinks`, `IPv4`, `SubnetMask`, `Dhcp`, `Gateway`, `Mtu`, `Mac`
+
+`Gateway` is the adapter's own gateway when overridden, otherwise the default gateway of its TCP/IP stack.
+
+### `<prefix>-PortGroups.csv`: one row per distributed port group of the VDS in scope
+
+`Switch`, `PortGroup`, `UplinkPortGroup`, `Backing` (`standard` or `nsx`), `Vlan` (`VLAN 100`, `Trunk 0-4094`, `PVLAN 200`, `None`, `NSX segment`), `Teaming`, `ActiveUplinks`, `StandbyUplinks`, `NsxSegmentId`, `Key`
+
+A report with no rows (for example no VDS in scope) is not written; a warning says so.
+
+At the end, the console shows a `VMHost / Vmnic / Switch / Uplink / NeighborSwitch / NeighborPort` table and a summary, with a warning for vmnics that are up but have no CDP/LLDP neighbor.
+
+## Assumptions to check
+
+To check in a lab before relying on the report:
+
+- **LLDP TLV key names.** ESXi returns LLDP data as key/value pairs; the script looks for `System Name`, `Port Description`, `Management Address`, `System Description` and a few VLAN key spellings. If a column stays empty, the value is still in `LldpRawParameters`: give the key name and the script can be adjusted.
+- **NSX TEP VMkernel adapters** (`vmk10`, `vmk11` on the `vxlan` stack) sit on a distributed port with no port group: `PortGroup` shows `(port <key>, no port group)` and `Vlan` / teaming stay empty (the TEP VLAN is set in the NSX uplink profile). `Services` can be empty because NSX does not register them as a vSphere service.
+- **Per-port overrides.** The VLAN and teaming shown for a VMkernel adapter come from its port group defaults; a VLAN or teaming override on the individual distributed port is not read.
+- **Several vCenters.** The script works on one vCenter: `-vCenterServer`, otherwise the default connection. Run it once per vCenter (management and each workload domain in VCF).
+- **IPv6** addresses of VMkernel adapters are not exported.
+
+## Changelog
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0.2 | 2026-12-15 | Fix: `Index operation failed` for VMkernel adapters on a distributed port without port group (NSX TEP `vmk10` / `vmk11`); `PortGroup` then shows `(port <key>, no port group)` |
+| 1.0.1 | 2026-12-15 | Fix: reading the VDS failed (property path into a VDS subtype), which caused an error and left the PortGroups report empty and the VDS version / discovery columns blank. Fix: `Cluster` column showed `System.String[]`. Empty reports are no longer written |
+| 1.0.0 | 2026-12-15 | First version: vmnic / VDS uplink mapping, CDP and LLDP neighbors, VMkernel adapters, distributed port groups, CSV export |

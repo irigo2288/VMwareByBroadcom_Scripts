@@ -12,6 +12,7 @@ One folder per product, then one sub-folder per script with its own README.
 | ESXi | [VcfCommissioningPrep/Set-EsxiBaseline.ps1](ESXi/VcfCommissioningPrep/) | Prepares standalone ESXi hosts for VCF commissioning: NTP, DNS/FQDN, single uplink, certificate regenerated with CN = FQDN (VCF 5.2 / ESXi 8.0 U3 and VCF 9.x) |
 | vSAN | [ObjectInventory/vSAN-ObjectInventory.ps1](vSAN/ObjectInventory/) | Lists vSAN objects with their storage policy and compliance, and flags orphaned objects no longer in the inventory (CSV report) |
 | VCF | [StretchClusterSpec/New-VcfStretchClusterSpec.ps1](VCF/StretchClusterSpec/) | Interactive generator of the JSON spec to stretch a vSAN cluster (management or workload domain, with or without NSX overlay) for the SDDC Manager API (VCF 9.x) |
+| vSphere | [VdsNetworkMap/Get-VdsNetworkMap.ps1](vSphere/VdsNetworkMap/) | Maps VDS, uplinks, vmnics, port groups / VLANs and VMkernel adapters of every host (vCenter, cluster or host scope), with the physical switch ports seen through CDP / LLDP (CSV report) |
 
 ## Conventions
 
