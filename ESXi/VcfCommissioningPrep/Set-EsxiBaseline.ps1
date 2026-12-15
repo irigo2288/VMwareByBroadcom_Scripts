@@ -94,6 +94,15 @@
     .\Set-EsxiBaseline.ps1 -HostCsv .\hosts.csv -NtpServers 10.0.0.1 -DnsServers 10.0.0.10 -SkipCertificate
 
 .NOTES
+    Author  : Valentin Collin (valentin@vcollin.com)
+    Version : 1.1.1
+    Changelog:
+      1.1.1 (2026-12-15) - Documentation: author, version and changelog added. No code change.
+      1.1.0 (2026-12-14) - SSH steps use Posh-SSH (PSCredential, in-memory known-host store)
+                           instead of plink -pw; VCF 5.2 / ESXi 8.0 U3 target; help header fixed.
+      1.0.0 (2026-12-14) - First version: NTP, DNS / FQDN, single vSwitch uplink, certificate
+                           regenerated with CN = FQDN, Management Agents restart, CSV report.
+
     Requirements:
       - VMware/VCF PowerCLI : Install-Module VCF.PowerCLI   (or VMware.PowerCLI 13.x)
       - Windows PowerShell 5.1 or PowerShell 7

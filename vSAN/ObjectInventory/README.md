@@ -2,7 +2,9 @@
 
 Lists the objects stored on the vSAN datastore of one or all vSAN clusters, with the **SPBM storage policy** and **compliance status** of each one, and flags the **orphaned / unmapped objects** that no longer belong to any VM in the inventory. Everything is exported to a single CSV report.
 
-**Status:** original script, added as is. Not yet re-tested on VCF 5.2 or 9.x: see [Known issues](#known-issues).
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.0.1 (see [Changelog](#changelog))
+- **Status:** original script, added as is. Not yet re-tested on VCF 5.2 or 9.x: see [Known issues](#known-issues).
 
 ## What it does
 
@@ -73,3 +75,10 @@ To check in a lab before relying on the report:
 
 - Read-only: the script never deletes or changes an object.
 - `HostVsanInternalSystem` is an internal API: its output can change between vSAN versions (OSA / ESA).
+
+## Changelog
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0.1 | 2026-12-15 | Documentation: author, version and changelog added. No code change |
+| 1.0.0 | 2026-12-14 | First version: vSAN objects with SPBM policy and compliance, orphaned / unmapped objects, CSV export |

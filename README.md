@@ -16,6 +16,9 @@ One folder per product, then one sub-folder per script with its own README.
 
 ## Conventions
 
+Author of all scripts: Valentin Collin (valentin@vcollin.com).
+
+- Documentation (comment-based help and README) is in English only. Each script states its author, version and changelog (`.NOTES` and README) and gives usage examples (`.EXAMPLE` and README *Usage*).
 - PowerShell scripts run on Windows PowerShell 5.1 and PowerShell 7+, saved as UTF-8 with BOM.
 - No passwords, tokens, `*.clixml` files, client names or FQDNs in this repository (see `.gitignore`).
 - Always run with `-WhatIf` before a real execution.

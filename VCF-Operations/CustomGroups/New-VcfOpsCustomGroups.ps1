@@ -1,83 +1,150 @@
 ﻿<#
 .SYNOPSIS
-  Cree dans VCF Operations des Custom Groups DYNAMIQUES bases sur la valeur
-  d'un Custom Attribute vCenter positionne sur les VMs.
+    Creates DYNAMIC custom groups in VCF Operations based on the value of a vCenter
+    custom attribute set on VMs.
 
 .DESCRIPTION
-  - Un groupe par code (ex: attribut "Application" = "SAP CRM" -> groupes "CA-Application-SAP"
-    et "CA-Application-CRM") ; les codes sont separes par un espace (parametre -Separator)
-  - Regle de groupe par defaut : -Operator TOKEN = le code doit etre un element entier de la
-    liste (le groupe "AB1" ne prend PAS les VMs "AB12"). Le script genere 4 regles en OU,
-    avec des operateurs standards : EQ <code> | STARTS_WITH "<code> " | ENDS_WITH " <code>"
-    | CONTAINS " <code> " (separateur litteral -Delimiter, espace par defaut)
-    Autres valeurs : REGEX (une seule regle regex construite a partir de -Separator),
-    ou tout operateur Ops (CONTAINS, EQ, STARTS_WITH...) applique tel quel au code
-  - Membership par regle de propriete + autoResolveMembership = true
-    => les futures VMs avec la meme valeur entrent automatiquement dans le groupe
-  - Idempotent : un groupe deja existant (meme nom) est ignore, sauf avec -UpdateExisting :
-    ses regles sont alors remplacees par les regles calculees si elles different
-    (les inclusions/exclusions manuelles et les proprietes du groupe sont conservees)
-  - Noms de groupe nettoyes : "<Prefix>-<Attribute>-<code>", espaces et caracteres speciaux
-    remplaces par "_", "_" et "-" en double fusionnes. Deux codes qui donnent le meme nom
-    sont signales et seul le premier est traite
-  - Type d'objet parametrable : VM vCenter classiques (VMWARE / VirtualMachine, par defaut)
-    ou VMs d'un autre adaptateur, par ex. "Virtual Machine (aggregated)" de l'Aggregator Adapter
-  - Compatible Windows PowerShell 5.1 et PowerShell 7+
+    - One group per code (e.g. attribute "Application" = "SAP CRM" -> groups "CA-Application-SAP"
+      and "CA-Application-CRM"); codes are separated by spaces (-Separator parameter).
+    - Default group rule: -Operator TOKEN = the code must be a whole item of the list
+      (group "AB1" does NOT pick up VMs tagged "AB12"). The script builds 4 OR'ed rules with
+      standard operators: EQ <code> | STARTS_WITH "<code> " | ENDS_WITH " <code>"
+      | CONTAINS " <code> " (literal delimiter -Delimiter, space by default).
+      Other values: REGEX (a single regex rule built from -Separator), or any VCF Operations
+      operator (CONTAINS, EQ, STARTS_WITH...) applied to the code as is.
+    - Membership by property rule + autoResolveMembership = true
+      => future VMs with the same value join the group automatically.
+    - Idempotent: an existing group (same name) is skipped, unless -UpdateExisting is used:
+      its rules are then replaced by the computed rules when they differ
+      (manual includes/excludes and group properties are kept).
+    - Clean group names: "<Prefix>-<Attribute>-<code>", spaces and special characters
+      replaced by "_", doubled "_" and "-" merged. When two codes give the same name, a
+      warning is shown and only the first one is processed.
+    - Configurable member object type: vCenter VMs (VMWARE / VirtualMachine, default)
+      or VMs of another adapter, e.g. "Virtual Machine (aggregated)" of the Aggregator Adapter.
+    - Runs on Windows PowerShell 5.1 and PowerShell 7+.
 
-  MODES
-    (defaut)            creation des groupes (-Values ou -Discover)
-    -ListAuthSources    liste les sources d'authentification et quitte
-    -ListResourceKinds  liste les types d'objets (filtre avec -Filter) et quitte
-    -ShowProperties     affiche les proprietes d'une VM du type choisi contenant -Attribute
+    MODES
+      (default)           create the groups (-Values or -Discover)
+      -ListAuthSources    list the authentication sources and exit
+      -ListResourceKinds  list the object types (filter with -Filter) and exit
+      -ShowProperties     show the properties of one VM of the chosen type that contain -Attribute
+
+.PARAMETER OpsHost
+    FQDN or IP of the VCF Operations node.
+.PARAMETER Credential
+    VCF Operations account. Prompted for if not given (not used with -VidbToken).
+    "DOMAIN\user" is reduced to "user": use -AuthSource, or user@domain.
+.PARAMETER AuthSource
+    NAME of the authentication source in VCF Operations (not the AD domain).
+    List them with -ListAuthSources.
+.PARAMETER VidbToken
+    VCF 9 with VCF SSO / VIDB: VIDB access token, used instead of -Credential.
+.PARAMETER Attribute
+    Name of the vCenter custom attribute.
+.PARAMETER Values
+    Codes to create a group for (comma-separated). Exclusive with -Discover.
+.PARAMETER Discover
+    Discover the codes from the attribute values found on the VMs. Exclusive with -Values.
+.PARAMETER VmAdapterKind
+    Adapter kind of the member objects. Default: VMWARE.
+.PARAMETER VmResourceKind
+    Resource kind of the member objects. Default: VirtualMachine.
+.PARAMETER PropertyKey
+    Property key that holds the attribute value.
+    Default: summary|customTag:<Attribute>|customTagValue
+.PARAMETER GroupKind
+    Custom group type: Environment (default), Function, or a custom group type.
+.PARAMETER Prefix
+    Group name prefix. Default: CA.
+.PARAMETER Operator
+    TOKEN (default, exact code in the list), REGEX, or any VCF Operations operator
+    (CONTAINS, EQ, STARTS_WITH...).
+.PARAMETER Separator
+    Regex that separates the codes in the attribute value. Default: \s+ (one or more spaces).
+.PARAMETER Delimiter
+    Literal separator used by the TOKEN rules. Default: one space.
+.PARAMETER UpdateExisting
+    Update the rules of groups that already exist when they differ from the computed rules.
+.PARAMETER ListAuthSources
+    List the authentication sources and exit.
+.PARAMETER ListResourceKinds
+    List the adapter kinds / resource kinds and exit.
+.PARAMETER Filter
+    Filter (regex) for -ListResourceKinds, e.g. aggreg.
+.PARAMETER ShowProperties
+    Show the properties containing -Attribute on the first VM of the chosen type that has one.
+.PARAMETER SkipCertificateCheck
+    Accept self-signed certificates.
 
 .EXAMPLE
-  # VMs vCenter classiques
-  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.lab.local -Attribute Application -Discover -WhatIf
+    # vCenter VMs, dry run
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.example.local -Attribute Application -Discover -WhatIf
 
 .EXAMPLE
-  # Corriger les groupes crees avec l'ancienne regle CONTAINS (passage en TOKEN)
-  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.lab.local -Attribute Application -Discover -UpdateExisting -WhatIf
+    # Groups for specific codes only, Active Directory account
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.example.local -AuthSource CORP-AD `
+        -Attribute Application -Values SAP,CRM -WhatIf
 
 .EXAMPLE
-  # 1) trouver les cles du type "Virtual Machine (aggregated)"
-  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.lab.local -ListResourceKinds -Filter aggreg
+    # Fix groups created with the old CONTAINS rule (switch to TOKEN)
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops.example.local -Attribute Application -Discover -UpdateExisting -WhatIf
 
-  # 2) trouver la cle de propriete du custom attribute sur ce type
-  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.lab.local -Attribute Application `
-      -VmAdapterKind <AdapterKey> -VmResourceKind <ResourceKindKey> -ShowProperties
+.EXAMPLE
+    # 1) find the keys of the "Virtual Machine (aggregated)" type
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.example.local -ListResourceKinds -Filter aggreg
 
-  # 3) creer les groupes
-  .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.lab.local -Attribute Application -Discover `
-      -VmAdapterKind <AdapterKey> -VmResourceKind <ResourceKindKey> -PropertyKey '<cle>' -WhatIf
+    # 2) find the property key of the custom attribute on that type
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.example.local -Attribute Application `
+        -VmAdapterKind <AdapterKey> -VmResourceKind <ResourceKindKey> -ShowProperties
+
+    # 3) create the groups
+    .\New-VcfOpsCustomGroups.ps1 -OpsHost ops-agg.example.local -Attribute Application -Discover `
+        -VmAdapterKind <AdapterKey> -VmResourceKind <ResourceKindKey> -PropertyKey '<key>' -WhatIf
+
+.NOTES
+    Author  : Valentin Collin (valentin@vcollin.com)
+    Version : 1.1.1
+    Changelog:
+      1.1.1 (2026-12-15) - Documentation: help, comments and console messages translated to
+                           English; .PARAMETER help added; author and changelog added.
+                           No change to the groups or rules created.
+      1.1.0 (2026-12-14) - Default rule TOKEN (exact code match, "AB1" no longer matches "AB12"),
+                           -Delimiter, -UpdateExisting, clean group names, name collision check.
+      1.0.0 (2026-12-14) - First version: dynamic custom groups from a vCenter custom attribute,
+                           multi-code values, standard or aggregated VMs, local / AD / VIDB login.
+
+    Requires Windows PowerShell 5.1 or PowerShell 7+. No module needed (VCF Operations
+    Suite API called with Invoke-RestMethod).
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)] [string] $OpsHost,
     [pscredential] $Credential,
-    [string] $AuthSource,                  # NOM de la source d'auth dans Ops (pas le domaine)
-    [string] $VidbToken,                   # VCF 9 + VCF SSO/VIDB : access token VIDB
+    [string] $AuthSource,                  # NAME of the auth source in Ops (not the domain)
+    [string] $VidbToken,                   # VCF 9 + VCF SSO/VIDB: VIDB access token
 
-    [string]   $Attribute,                 # nom du Custom Attribute vCenter
-    [string[]] $Values,                    # valeurs pour lesquelles creer un groupe
-    [switch]   $Discover,                  # ou : decouvrir les valeurs sur les VMs
+    [string]   $Attribute,                 # vCenter custom attribute name
+    [string[]] $Values,                    # values to create a group for
+    [switch]   $Discover,                  # or: discover the values on the VMs
 
-    # Type d'objet membre du groupe
+    # Member object type
     [string] $VmAdapterKind  = 'VMWARE',
     [string] $VmResourceKind = 'VirtualMachine',
-    [string] $PropertyKey,                 # par defaut : summary|customTag:<Attribute>|customTagValue
+    [string] $PropertyKey,                 # default: summary|customTag:<Attribute>|customTagValue
 
-    # Groupe cree
-    [string] $GroupKind = 'Environment',   # Environment, Function, ou un type perso
+    # Created group
+    [string] $GroupKind = 'Environment',   # Environment, Function, or a custom type
     [string] $Prefix    = 'CA',
-    [string] $Operator  = 'TOKEN',         # TOKEN (defaut, code exact dans la liste), REGEX, CONTAINS, EQ...
-    [string] $Separator = '\s+',           # regex de separation des codes dans l'attribut (defaut : espace(s))
-    [string] $Delimiter = ' ',             # separateur litteral utilise par les regles TOKEN
-    [switch] $UpdateExisting,              # met a jour les regles des groupes deja existants
+    [string] $Operator  = 'TOKEN',         # TOKEN (default, exact code in the list), REGEX, CONTAINS, EQ...
+    [string] $Separator = '\s+',           # regex that splits the codes in the attribute (default: space(s))
+    [string] $Delimiter = ' ',             # literal separator used by the TOKEN rules
+    [switch] $UpdateExisting,              # update the rules of existing groups
 
-    # Modes utilitaires
+    # Utility modes
     [switch] $ListAuthSources,
     [switch] $ListResourceKinds,
-    [string] $Filter,                      # filtre pour -ListResourceKinds (ex: aggreg)
+    [string] $Filter,                      # filter for -ListResourceKinds (e.g. aggreg)
     [switch] $ShowProperties,
 
     [switch] $SkipCertificateCheck
@@ -86,26 +153,26 @@ param(
 $ErrorActionPreference = 'Stop'
 $Base = 'https://{0}/suite-api/api' -f $OpsHost
 
-# --- Validation des parametres ----------------------------------------------
+# --- Parameter validation ----------------------------------------------------
 $createMode = -not ($ListAuthSources -or $ListResourceKinds -or $ShowProperties)
 if (($createMode -or $ShowProperties) -and -not $Attribute) {
-    throw "Le parametre -Attribute est obligatoire pour ce mode."
+    throw "The -Attribute parameter is required for this mode."
 }
 if ($createMode -and -not ($Values -or $Discover)) {
-    throw "Indique -Values <v1>,<v2> ou -Discover."
+    throw "Specify -Values <v1>,<v2> or -Discover."
 }
 if ($createMode -and $Values -and $Discover) {
-    throw "-Values et -Discover sont exclusifs."
+    throw "-Values and -Discover cannot be used together."
 }
 if (-not $PropertyKey -and $Attribute) {
     $PropertyKey = "summary|customTag:$Attribute|customTagValue"
 }
 $Operator = $Operator.ToUpperInvariant()
 if ($Operator -eq 'TOKEN' -and -not $Delimiter) {
-    throw "-Delimiter ne peut pas etre vide avec -Operator TOKEN."
+    throw "-Delimiter cannot be empty with -Operator TOKEN."
 }
 
-# --- Gestion TLS (certificats auto-signes) ----------------------------------
+# --- TLS handling (self-signed certificates) --------------------------------
 $irmExtra = @{}
 if ($SkipCertificateCheck) {
     if ($PSVersionTable.PSVersion.Major -ge 6) {
@@ -128,7 +195,7 @@ function Invoke-Ops {
     param([string]$Method, [string]$Path, $Body, [hashtable]$Query)
     $uri = "$Base$Path"
     if ($Query) {
-        # Les valeurs tableau donnent un parametre repete (?resourceId=a&resourceId=b)
+        # Array values give a repeated parameter (?resourceId=a&resourceId=b)
         $qs = ($Query.GetEnumerator() | ForEach-Object {
             $k = $_.Key
             foreach ($val in @($_.Value)) { '{0}={1}' -f $k, [uri]::EscapeDataString([string]$val) }
@@ -147,7 +214,7 @@ function Invoke-Ops {
                 $detail = $sr.ReadToEnd()
             } catch { }
         }
-        throw "$Method $Path a echoue : $($_.Exception.Message)`n$detail"
+        throw "$Method $Path failed: $($_.Exception.Message)`n$detail"
     }
 }
 
@@ -167,7 +234,7 @@ function Get-VmIds {
 
 function Get-PropertiesBulk {
     param([System.Collections.Generic.List[string]] $Ids)
-    # GET /resources/properties?resourceId=... (lots de 50 pour limiter la longueur d'URL)
+    # GET /resources/properties?resourceId=... (batches of 50 to limit the URL length)
     for ($i = 0; $i -lt $Ids.Count; $i += 50) {
         $chunk = $Ids.GetRange($i, [Math]::Min(50, $Ids.Count - $i))
         $r = Invoke-Ops -Method Get -Path '/resources/properties' -Query @{ resourceId = @($chunk) }
@@ -176,7 +243,7 @@ function Get-PropertiesBulk {
 }
 
 function Get-CleanName {
-    # Garde lettres, chiffres, '.', '_' et '-' ; le reste (espaces, / \ : * ? ...) devient '_'
+    # Keeps letters, digits, '.', '_' and '-'; anything else (spaces, / \ : * ? ...) becomes '_'
     param([string] $Text)
     $t = ([string]$Text).Trim() -replace '[^\p{L}\p{N}._-]+', '_'
     $t = $t -replace '_{2,}', '_' -replace '-{2,}', '-'
@@ -184,18 +251,18 @@ function Get-CleanName {
 }
 
 function New-GroupRules {
-    # Regles de membership pour un code. Plusieurs regles = OU ; plusieurs conditions dans une regle = ET
+    # Membership rules for one code. Several rules = OR; several conditions in one rule = AND
     param([string] $Code)
     $conds = switch ($Operator) {
         'TOKEN' {
-            # Le code doit etre un element entier de la liste : "AB1" ne matche pas "AB12"
+            # The code must be a whole item of the list: "AB1" does not match "AB12"
             [pscustomobject]@{ Op = 'EQ';          Val = $Code }
             [pscustomobject]@{ Op = 'STARTS_WITH'; Val = "$Code$Delimiter" }
             [pscustomobject]@{ Op = 'ENDS_WITH';   Val = "$Delimiter$Code" }
             [pscustomobject]@{ Op = 'CONTAINS';    Val = "$Delimiter$Code$Delimiter" }
         }
         'REGEX' {
-            # Ancre complete : fonctionne que le moteur fasse un "matches" ou un "find"
+            # Fully anchored: works whether the engine does a "matches" or a "find"
             $c = [regex]::Escape($Code)
             [pscustomobject]@{ Op = 'REGEX'; Val = "^(.*$Separator)?$c($Separator.*)?$" }
         }
@@ -212,7 +279,7 @@ function New-GroupRules {
 }
 
 function Get-RuleSignature {
-    # Representation texte stable d'un jeu de regles, pour comparer l'existant et le calcule
+    # Stable text form of a rule set, to compare the existing rules with the computed ones
     param($Rules)
     $sigs = foreach ($r in @($Rules)) {
         if ($null -eq $r) { continue }
@@ -220,7 +287,7 @@ function Get-RuleSignature {
         $conds = @(foreach ($p in @($r.propertyConditionRules)) {
             if ($null -ne $p) { '{0}|{1}|{2}' -f $p.key, $p.compareOperator, $p.stringValue }
         }) | Sort-Object -CaseSensitive
-        # Toute autre condition (stat, nom, relation, tag) rend la regle differente
+        # Any other condition (stat, name, relationship, tag) makes the rule different
         $other = 0
         foreach ($n in 'statConditionRules', 'resourceNameConditionRules',
                        'relationshipConditionRules', 'resourceTagConditionRules') {
@@ -233,68 +300,68 @@ function Get-RuleSignature {
 
 $script:Headers = @{ Accept = 'application/json' }
 
-# --- Mode : sources d'authentification (peut marcher sans token) ------------
+# --- Mode: authentication sources (can work without a token) ---------------
 if ($ListAuthSources) {
     (Invoke-Ops -Method Get -Path '/auth/sources').sources |
         Select-Object name, @{n = 'type'; e = { $_.sourceType.id } }, id | Format-Table -AutoSize
     return
 }
 
-# --- Authentification -------------------------------------------------------
+# --- Authentication ---------------------------------------------------------
 $useOpsToken = -not $VidbToken
 if ($VidbToken) {
     $script:Headers.Authorization = "VIDBToken $VidbToken"
 } else {
-    if (-not $Credential) { $Credential = Get-Credential -Message 'Compte VCF Operations' }
+    if (-not $Credential) { $Credential = Get-Credential -Message 'VCF Operations account' }
     $user = $Credential.UserName
-    # "DOMAINE\user" n'est pas accepte : on garde seulement "user" (sinon utiliser user@domaine)
+    # "DOMAIN\user" is not accepted: keep only "user" (otherwise use user@domain)
     if ($user -match '^[^\\]+\\(.+)$') { $user = $Matches[1] }
     $auth = @{ username = $user; password = $Credential.GetNetworkCredential().Password }
     if ($AuthSource) { $auth.authSource = $AuthSource }
-    Write-Verbose "Login '$user' sur la source '$AuthSource'"
+    Write-Verbose "Login '$user' on source '$AuthSource'"
     $token = (Invoke-Ops -Method Post -Path '/auth/token/acquire' -Body $auth).token
     $script:Headers.Authorization = "OpsToken $token"
 }
 
 try {
-    # --- Mode : types d'objets ------------------------------------------------
+    # --- Mode: object types ---------------------------------------------------
     if ($ListResourceKinds) {
         $rows = foreach ($ak in (Invoke-Ops -Method Get -Path '/adapterkinds').'adapter-kind') {
             $rks = (Invoke-Ops -Method Get -Path "/adapterkinds/$([uri]::EscapeDataString($ak.key))/resourcekinds").'resource-kind'
             foreach ($rk in $rks) {
-                [pscustomobject]@{ AdapterKind = $ak.key; ResourceKind = $rk.key; Nom = $rk.name }
+                [pscustomobject]@{ AdapterKind = $ak.key; ResourceKind = $rk.key; Name = $rk.name }
             }
         }
         if ($Filter) {
             $rows = $rows | Where-Object {
-                $_.AdapterKind -match $Filter -or $_.ResourceKind -match $Filter -or $_.Nom -match $Filter }
+                $_.AdapterKind -match $Filter -or $_.ResourceKind -match $Filter -or $_.Name -match $Filter }
         }
         $rows | Sort-Object AdapterKind, ResourceKind | Format-Table -AutoSize
         return
     }
 
-    # --- Mode : proprietes d'une VM du type choisi ---------------------------
+    # --- Mode: properties of one VM of the chosen type -------------------------
     if ($ShowProperties) {
         $ids = Get-VmIds
-        Write-Host "$($ids.Count) objet(s) $VmAdapterKind/$VmResourceKind trouve(s)."
+        Write-Host "$($ids.Count) object(s) $VmAdapterKind/$VmResourceKind found."
         if ($ids.Count -eq 0) { return }
-        # On cherche la premiere VM qui expose une propriete contenant le nom de l'attribut
+        # Look for the first VM that has a property containing the attribute name
         foreach ($vm in (Get-PropertiesBulk -Ids $ids)) {
             $hits = @($vm.property | Where-Object { $_.name -match [regex]::Escape($Attribute) })
             if ($hits.Count) {
-                Write-Host "VM $($vm.resourceId) - proprietes contenant '$Attribute' :"
+                Write-Host "VM $($vm.resourceId) - properties containing '$Attribute':"
                 $hits | Select-Object name, value | Format-Table -AutoSize
-                Write-Host "=> Utilise la valeur de la colonne 'name' avec -PropertyKey"
+                Write-Host "=> Use the value of the 'name' column with -PropertyKey"
                 return
             }
         }
-        Write-Warning "Aucune propriete contenant '$Attribute' sur ces objets."
+        Write-Warning "No property containing '$Attribute' on these objects."
         return
     }
 
-    # --- Mode : creation des groupes -----------------------------------------
-    Write-Host "Membres : $VmAdapterKind / $VmResourceKind"
-    Write-Host "Propriete utilisee : $PropertyKey"
+    # --- Mode: group creation -------------------------------------------------
+    Write-Host "Members: $VmAdapterKind / $VmResourceKind"
+    Write-Host "Property used: $PropertyKey"
 
     if ($Discover) {
         $ids = Get-VmIds
@@ -304,7 +371,7 @@ try {
             foreach ($prop in $vm.property) {
                 $val = ([string]$prop.value).Trim()
                 if ($prop.name -eq $PropertyKey) {
-                    # Un attribut peut contenir plusieurs codes : "ABC123 DEF456" -> ABC123, DEF456
+                    # An attribute can hold several codes: "ABC123 DEF456" -> ABC123, DEF456
                     foreach ($code in ($val -split $Separator)) {
                         $code = $code.Trim()
                         if ($code) { $found[$code] = $true }
@@ -315,39 +382,39 @@ try {
             }
         }
         $Values = @($found.Keys | Sort-Object)
-        Write-Host "$($ids.Count) objet(s) analyse(s), $($Values.Count) code(s) distinct(s) trouve(s)."
+        Write-Host "$($ids.Count) object(s) checked, $($Values.Count) distinct code(s) found."
         if (-not $Values.Count -and $candidates.Count) {
-            Write-Warning "La cle '$PropertyKey' est absente, mais ces proprietes contiennent '$Attribute' :"
+            Write-Warning "Key '$PropertyKey' not found, but these properties contain '$Attribute':"
             $candidates.Keys | ForEach-Object { Write-Host "   $_" }
-            Write-Warning "Relance avec -PropertyKey '<une de ces cles>'."
+            Write-Warning "Run again with -PropertyKey '<one of these keys>'."
             return
         }
     }
 
-    # Normalisation des codes : decoupe sur -Separator, trim, suppression des vides et doublons
+    # Normalize the codes: split on -Separator, trim, drop empty values and duplicates
     $Values = @($Values | ForEach-Object { [string]$_ -split $Separator } |
         ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object -Unique -CaseSensitive)
-    if (-not $Values) { Write-Warning "Aucune valeur a traiter."; return }
+    if (-not $Values) { Write-Warning "No value to process."; return }
 
-    # CONTAINS est une recherche de sous-chaine : le code "AB1" matche aussi "AB12".
+    # CONTAINS is a substring match: code "AB1" also matches "AB12".
     if ($Operator -eq 'CONTAINS') {
         foreach ($a in $Values) {
             $over = @($Values | Where-Object { $_ -ne $a -and $_ -like "*$a*" })
             if ($over.Count) {
-                Write-Warning "Le groupe du code '$a' contiendra aussi les VMs des codes : $($over -join ', ') (utilise -Operator TOKEN)"
+                Write-Warning "The group of code '$a' will also contain the VMs of codes: $($over -join ', ') (use -Operator TOKEN)"
             }
         }
     }
-    Write-Host "Regle : $Operator"
+    Write-Host "Rule: $Operator"
 
-    $seenNames = @{}   # insensible a la casse : detecte les collisions apres nettoyage
-    $stats = [ordered]@{ crees = 0; maj = 0; inchanges = 0; ignores = 0 }
+    $seenNames = @{}   # case-insensitive: detects collisions after name cleaning
+    $stats = [ordered]@{ created = 0; updated = 0; unchanged = 0; skipped = 0 }
 
     foreach ($v in $Values) {
         $name = @(@($Prefix, $Attribute, $v) | ForEach-Object { Get-CleanName $_ } | Where-Object { $_ }) -join '-'
         if ($seenNames.ContainsKey($name)) {
-            Write-Warning "Code '$v' ignore : nom '$name' deja utilise par le code '$($seenNames[$name])'."
-            $stats.ignores++
+            Write-Warning "Code '$v' skipped: name '$name' already used by code '$($seenNames[$name])'."
+            $stats.skipped++
             continue
         }
         $seenNames[$name] = $v
@@ -360,19 +427,19 @@ try {
 
         if ($match) {
             if (-not $UpdateExisting) {
-                Write-Host "[skip]  $name existe deja (-UpdateExisting pour mettre a jour la regle)" -ForegroundColor DarkGray
-                $stats.ignores++
+                Write-Host "[skip]  $name already exists (use -UpdateExisting to update its rule)" -ForegroundColor DarkGray
+                $stats.skipped++
                 continue
             }
             $grp = Invoke-Ops -Method Get -Path "/resources/groups/$($match.identifier)"
             $md  = $grp.membershipDefinition
             if ((Get-RuleSignature $md.rules) -ceq (Get-RuleSignature $rules)) {
-                Write-Host "[ok]    $name regle deja a jour" -ForegroundColor DarkGray
-                $stats.inchanges++
+                Write-Host "[ok]    $name rule already up to date" -ForegroundColor DarkGray
+                $stats.unchanged++
                 continue
             }
-            Write-Verbose "Ancienne regle : $(Get-RuleSignature $md.rules)"
-            Write-Verbose "Nouvelle regle : $(Get-RuleSignature $rules)"
+            Write-Verbose "Old rule: $(Get-RuleSignature $md.rules)"
+            Write-Verbose "New rule: $(Get-RuleSignature $rules)"
             $body = @{
                 id                    = $(if ($grp.id) { $grp.id } else { $match.identifier })
                 resourceKey           = $grp.resourceKey
@@ -385,11 +452,11 @@ try {
                 }
             }
             if ($grp.policy) { $body.policy = $grp.policy }
-            if ($PSCmdlet.ShouldProcess($name, "Mettre a jour la regle du custom group ($desc)")) {
+            if ($PSCmdlet.ShouldProcess($name, "Update the custom group rule ($desc)")) {
                 Invoke-Ops -Method Put -Path '/resources/groups' -Body $body | Out-Null
-                Write-Host "[maj]   $name  id=$($body.id)" -ForegroundColor Yellow
+                Write-Host "[upd]   $name  id=$($body.id)" -ForegroundColor Yellow
             }
-            $stats.maj++
+            $stats.updated++
             continue
         }
 
@@ -404,15 +471,15 @@ try {
             }
         }
 
-        if ($PSCmdlet.ShouldProcess($name, "Creer custom group ($desc)")) {
+        if ($PSCmdlet.ShouldProcess($name, "Create custom group ($desc)")) {
             $res = Invoke-Ops -Method Post -Path '/resources/groups' -Body $body
-            Write-Host "[cree]  $name  id=$($res.id)" -ForegroundColor Green
+            Write-Host "[new]   $name  id=$($res.id)" -ForegroundColor Green
         }
-        $stats.crees++
+        $stats.created++
     }
-    $mode = if ($WhatIfPreference) { 'Bilan (simulation -WhatIf)' } else { 'Bilan' }
-    Write-Host ("{4} : {0} cree(s), {1} mis a jour, {2} deja a jour, {3} ignore(s)" -f
-        $stats.crees, $stats.maj, $stats.inchanges, $stats.ignores, $mode)
+    $mode = if ($WhatIfPreference) { 'Summary (-WhatIf simulation)' } else { 'Summary' }
+    Write-Host ("{4}: {0} created, {1} updated, {2} already up to date, {3} skipped" -f
+        $stats.created, $stats.updated, $stats.unchanged, $stats.skipped, $mode)
 }
 finally {
     if ($useOpsToken) {
