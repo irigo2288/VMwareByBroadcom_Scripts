@@ -106,12 +106,12 @@ To check in a lab before relying on the report:
 
 ## Whole VCF instance (Get-VcfNetworkMap.ps1)
 
-Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
+Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.1.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
-- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+ and New-VdsLldDiagram.ps1 in the same folder. Read-only.
+- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.1+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
 | # | Step | How |
 |---|---|---|
@@ -119,7 +119,8 @@ Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager 
 | 2 | Connect to the vCenter of each domain | `Connect-VIServer` with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
 | 3 | Collect | `Get-VdsNetworkMap.ps1` on the whole vCenter -> `<OutputFolder>\<domain>\<domain>-*.csv` |
 | 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
-| 5 | Index | `<OutputFolder>\index.html`: domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files |
+| 5 | Overview | `<OutputFolder>\domains.csv`, then `New-VcfNetworkOverview.ps1` -> `VCF-Network-Overview.html` / `.drawio` (every domain) and `<domain>\<domain>-Network-Overview.html` / `.drawio` |
+| 6 | Index | `<OutputFolder>\index.html`: overviews, domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files |
 
 ### Usage
 
@@ -151,8 +152,9 @@ $cred = Get-Credential administrator@vsphere.local
 | `-VCenterCredential` | SDDC Manager credential (prompt in vCenter only mode) | vCenter account (read-only role is enough) |
 | `-DomainName` | all domains | Workload domains to process (wildcards accepted) |
 | `-OutputFolder` | `.\VcfNetworkMap-<yyyyMMdd-HHmmss>` | Output folder, created if missing |
-| `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-MaxHostsPerSite`, `-Format` | | Passed to New-VdsLldDiagram.ps1 |
-| `-NoDiagram` | off | CSV reports only |
+| `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-Format` | | Passed to New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 |
+| `-MaxHostsPerSite` | 4 | Passed to New-VdsLldDiagram.ps1 |
+| `-NoDiagram` | off | CSV reports only: no LLD, no overview |
 | `-NoPrompt` | off | Never ask for a credential; a vCenter whose login fails is skipped |
 | `-SkipCertificateCheck` | off | Accept untrusted certificates (SDDC Manager API and vCenter), lab use |
 
@@ -160,7 +162,67 @@ $cred = Get-Credential administrator@vsphere.local
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
 | 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
+
+## Network overview (New-VcfNetworkOverview.ps1)
+
+Draws the high-level view that the per-cluster LLD does not give: every workload domain and cluster on one page, the neighbor switches grouped by site, and the links between them. Two views:
+
+- **Global**: every domain on one page. In the HTML page, the domain buttons highlight one domain and dim the others.
+- **Domain**: one page per workload domain, with only its clusters and switches.
+
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.0.0 (see [Changelog](#changelog-new-vcfnetworkoverviewps1))
+- **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on the CSV files)
+- **Input:** the output folder of Get-VcfNetworkMap.ps1 (one subfolder per domain + `domains.csv` with type and vCenter), or any folder of Get-VdsNetworkMap.ps1 reports (one subfolder, or one file prefix, per domain)
+
+### What it draws
+
+| Element | How |
+|---|---|
+| Switches | CDP / LLDP neighbors drawn as 1U switches, used ports lit in the link speed color, grouped in site bands. With two sites, the first site is above the domains and the second one below, so a stretched cluster links up and down |
+| Domains | One frame per workload domain with a MGMT / VI badge (vCenter in the tooltip) when `domains.csv` is there |
+| Clusters | One card per cluster: one ESXi server icon per site, stacked with a "×N" badge for N hosts, its vmnic ports colored by speed; one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...) with VLAN, subnet and MTU in the tooltip; a red badge with the number of warnings. A click opens the cluster LLD when the file is found |
+| Links | One line per cluster and switch, labeled with the number of vmnics and their speed ("16 × 25G", "1 down" in red). Color = speed, width = speed and number of links |
+| Checks | VDS cabled to one switch only, same VLAN with two subnets on one switch, MTU differences for one service between clusters, switches shared by domains, VMkernel adapters without service, vmnics without neighbor |
+| Tables | VMkernel networks (domain, cluster, service, VDS, port group, VLAN, subnet, MTU, hosts) and switches (site, platform, management address, ports, domains, clusters) |
+
+Sites: `-SiteMap`, then `-SiteRegex`, then the switch names (switches cabled together form a group, the site is the first switch name token shared within each group: `SW-NLDW6_1_05_A` and `SW-NLDW6_1_07_A` -> NLDW6). A host takes the site of most of its switches, then its vSAN fault domain.
+
+### Usage
+
+```powershell
+# Global view + one view per domain, from a Get-VcfNetworkMap run (Get-VcfNetworkMap 1.1.0+ already does it)
+.\New-VcfNetworkOverview.ps1 -InputPath .\VcfNetworkMap-20261216-112751
+
+# Only the view of one domain
+.\New-VcfNetworkOverview.ps1 -InputPath .\VcfNetworkMap-20261216-112751 -View Domain -DomainName "*w01*"
+
+# Reports collected by hand (one subfolder per vCenter), sites from the switch names, HTML only
+.\New-VcfNetworkOverview.ps1 -InputPath C:\Reports -View Global -SiteRegex '^SW-([^_]+)_' -Format Html
+```
+
+### Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `-InputPath` | current folder | Get-VcfNetworkMap output folder, folder of reports, or one `*-Uplinks.csv` |
+| `-DomainName` | all | Domains to draw (wildcards accepted) |
+| `-View` | `Global`, `Domain` | Which views to write |
+| `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect` | | Same as New-VdsLldDiagram.ps1 |
+| `-Format` | `Html`, `DrawIo` | Output formats |
+| `-OutputFolder` | input folder | Folder of the global view; domain views go to the domain subfolders |
+| `-Title` | `VCF network overview` | Title of the global view |
+| `-PassThru` | off | Returns one object per view (View, Domain, Html, DrawIo, Warnings) |
+
+Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-Overview.html` / `.drawio` (per domain).
+
+### Changelog (New-VcfNetworkOverview.ps1)
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks |
 
 ## Network LLD diagram (New-VdsLldDiagram.ps1)
 
