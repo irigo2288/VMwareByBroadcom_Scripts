@@ -236,7 +236,7 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.2.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.2.1 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -319,6 +319,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.1 | 2026-12-16 | Cables drawn over the hosts and switches (draw.io and HTML): they no longer pass behind the ESXi frame before reaching the vmnic |
 | 1.2.0 | 2026-12-16 | HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1 buttons) and pan (drag); host picker: standard nodes or every host, first N hosts per site, or hosts chosen one by one (diagram and cabling table redrawn) |
 | 1.1.0 | 2026-12-16 | Vendor: server vendor and model on each host (pill in the vendor color, needs Get-VdsNetworkMap 1.2.0+), switch vendor from CDP / LLDP (switch drawn in the vendor color) |
 | 1.0.2 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright on the diagram (HTML and draw.io) and in the page footer |

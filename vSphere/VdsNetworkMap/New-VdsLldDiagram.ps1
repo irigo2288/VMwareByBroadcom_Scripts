@@ -123,8 +123,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.2.0
+    Version : 1.2.1
     Changelog:
+      1.2.1 (2026-12-16) - Cables drawn over the hosts and switches (draw.io and HTML): they no
+                           longer pass behind the ESXi frame before reaching the vmnic.
       1.2.0 (2026-12-16) - HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1
                            buttons, keys + - 0) and pan (drag). Host picker: standard nodes or
                            every host, first N hosts per site, or hosts chosen one by one; the
@@ -189,7 +191,7 @@ param(
     [switch]$ModelOnly
 )
 
-$ScriptVersion = "1.2.0"
+$ScriptVersion = "1.2.1"
 
 #region --- Helper Functions ---
 
@@ -531,8 +533,6 @@ if(m.separator){const S=m.separator,c=m.cloud,cx=c.x+c.w/2,cy=c.y+c.h/2;
  const b=[[.18,.62,.2],[.36,.38,.26],[.6,.34,.3],[.8,.58,.22],[.5,.68,.26]].map(([fx,fy,fr])=>`<ellipse cx="${c.x+c.w*fx}" cy="${c.y+c.h*fy}" rx="${c.w*fr}" ry="${c.h*fr*1.5}"/>`).join('');
  o.push(`<g fill="#ffffff" stroke="#0a2540" stroke-width="2">${b}</g><g fill="#ffffff">${b}</g><text x="${cx}" y="${cy+6}" text-anchor="middle" fill="#0a2540" font-size="16" font-weight="700">${esc(c.label)}</text><text x="${cx}" y="${cy+24}" text-anchor="middle" fill="#33506e" font-size="11.5">${esc(c.sub)}</text>`)}
 arr(m.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="5" stroke-dasharray="2 8" stroke-linecap="round"/><text x="${mx}" y="${l.y1-14}" text-anchor="middle" fill="#0a2540" font-size="12">Inter-site link</text><text x="${mx}" y="${l.y1+28}" text-anchor="middle" fill="#4b6178" font-size="11">not seen by vCenter</text>`)});
-arr(m.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
- o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
 arr(m.switches).forEach(s=>{
  o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="${esc(s.fill||'#0a2540')}" stroke="${esc(s.fill||'#0a2540')}"/><text x="${s.x+14}" y="${s.ty}" fill="${esc(s.tc||'#fff')}" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="${s.tc==='#0a2540'?'#33506e':'#dbe9f6'}" font-size="12">${esc(s.info)}</text>`);
  arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="${s.tc==='#0a2540'?'#0a2540':'#e8f2fb'}" font-size="11.5">${esc(p.label)}</text></g>`));
@@ -548,6 +548,8 @@ arr(m.hosts).forEach(h=>{
    o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
  });
 });
+arr(m.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
+ o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
 if(!arr(m.hosts).length)o.push(`<text x="${m.W/2}" y="${m.H/2}" text-anchor="middle" fill="#4b6178" font-size="20">No host selected</text>`);
 o.push(`<a href="mailto:valentin@vcollin.com"><text x="${m.W-16}" y="${m.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);svg.innerHTML=o.join('');
 applyFocus();pz.load(m.W,m.H)}
@@ -1175,14 +1177,6 @@ foreach ($cluster in $clusters) {
             }
             [void](Add-Cell "<b>$($cloud.label)</b><br><font style='font-size:10px'>$($cloud.sub)</font>" "ellipse;shape=cloud;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#0a2540;strokeWidth=2;fontSize=13;fontColor=#0a2540;" $cloud.x $cloud.y $cloud.w $cloud.h "")
         }
-        # Cables before the switches and hosts: they end under the host frame, not over its title
-        foreach ($cb in $cables) {
-            $script:cellId++
-            $dash = switch ($cb.st) { 's' { 'dashed=1;dashPattern=8 5;' } 'i' { 'dashed=1;dashPattern=1 3;' } default { '' } }
-            $style = "endArrow=none;startArrow=none;html=1;curved=1;strokeWidth=$($cb.w);strokeColor=$($cb.c);$dash"
-            $my = ($cb.y1 + $cb.y2) / 2
-            [void]$cells.Append("<object id=`"c$($script:cellId)`" label=`"`" tooltip=`"$(ConvertTo-XmlText $cb.tip)`"><mxCell style=`"$style`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$($cb.x1)`" y=`"$($cb.y1)`" as=`"sourcePoint`"/><mxPoint x=`"$($cb.x2)`" y=`"$($cb.y2)`" as=`"targetPoint`"/><Array as=`"points`"><mxPoint x=`"$($cb.x1)`" y=`"$($my)`"/><mxPoint x=`"$($cb.x2)`" y=`"$($my)`"/></Array></mxGeometry></mxCell></object>")
-        }
         foreach ($sw in $switches) {
             $lbl = "<b>$(ConvertTo-XmlText $sw.name)</b><br><font style='font-size:10px'>$(ConvertTo-XmlText $sw.info)</font>"
             $va = if ($sw.flip) { 'bottom;spacingBottom=4' } else { 'top;spacingTop=4' }
@@ -1234,6 +1228,14 @@ foreach ($cluster in $clusters) {
                     }
                 }
             }
+        }
+        # Cables last, over the hosts and switches: visible up to the vmnic and the switch port
+        foreach ($cb in $cables) {
+            $script:cellId++
+            $dash = switch ($cb.st) { 's' { 'dashed=1;dashPattern=8 5;' } 'i' { 'dashed=1;dashPattern=1 3;' } default { '' } }
+            $style = "endArrow=none;startArrow=none;html=1;curved=1;strokeWidth=$($cb.w);strokeColor=$($cb.c);$dash"
+            $my = ($cb.y1 + $cb.y2) / 2
+            [void]$cells.Append("<object id=`"c$($script:cellId)`" label=`"`" tooltip=`"$(ConvertTo-XmlText $cb.tip)`"><mxCell style=`"$style`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$($cb.x1)`" y=`"$($cb.y1)`" as=`"sourcePoint`"/><mxPoint x=`"$($cb.x2)`" y=`"$($cb.y2)`" as=`"targetPoint`"/><Array as=`"points`"><mxPoint x=`"$($cb.x1)`" y=`"$($my)`"/><mxPoint x=`"$($cb.x2)`" y=`"$($my)`"/></Array></mxGeometry></mxCell></object>")
         }
         # Legend
         $ly = $diagH + 10; $lx = 40
