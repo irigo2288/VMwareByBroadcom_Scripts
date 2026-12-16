@@ -33,7 +33,7 @@
         Lenovo, Cisco, Supermicro...), stacked with a "xN" badge for N hosts, its vmnic ports
         colored by speed, one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...; VLAN, subnet
         and MTU in the tooltip) and a red badge with the number of warnings. In the HTML page,
-        a click on a cluster opens its LLD (New-VdsLldDiagram.ps1) when the file is found;
+        the diagram zooms (mouse wheel, buttons) and pans (drag), and a click on a cluster opens its LLD (New-VdsLldDiagram.ps1) when the file is found;
       - one line per cluster and switch, labeled with the number of links and their speed
         ("8 x 25G"). Line color = speed, line width = speed and number of links;
       - checks across domains: VDS cabled to one switch only, VLAN used for two subnets on
@@ -109,8 +109,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-16) - HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1
+                           buttons, keys + - 0) and pan (drag).
       1.1.0 (2026-12-16) - Vendor: server icons in the server vendor color with vendor and model
                            (HostVendor / HostModel of Get-VdsNetworkMap 1.2.0+), switches in the
                            switch vendor color with vendor and model (CDP / LLDP), vendor legend,
@@ -160,7 +162,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.1.0"
+$ScriptVersion = "1.2.0"
 
 #region --- Helper Functions ---
 
@@ -449,8 +451,14 @@ header p{color:#c9e4f7;margin:0 0 10px;font-size:14px}
 .bar button{font:600 13px "Segoe UI",sans-serif;min-height:38px;padding:0 14px;border-radius:19px;border:1px solid #2c4d70;background:#0f3157;color:#fff;cursor:pointer}
 .bar button[aria-pressed=true]{background:#fff;color:var(--sea)}
 .bar button:focus-visible{outline:3px solid #ff5c8a;outline-offset:2px}
-.stage{background:#f3f6fa;overflow:auto;border-bottom:1px solid var(--line)}
-#svg{display:block;min-width:1100px;width:100%;height:auto}
+.stage{position:relative;background:#f3f6fa;overflow:hidden;border-bottom:1px solid #d8e2ec;touch-action:none;cursor:grab;height:70vh}
+.stage.drag{cursor:grabbing}.stage:focus-visible{outline:3px solid #ff5c8a;outline-offset:-3px}
+#svg{display:block;width:100%;height:100%;user-select:none}
+.zoom{position:absolute;right:12px;top:12px;display:flex;gap:4px;align-items:center;background:#ffffff;border:1px solid #c9d6e3;border-radius:10px;padding:4px;box-shadow:0 2px 8px rgba(10,37,64,.15);cursor:default}
+.zoom button{min-width:36px;height:34px;border:0;border-radius:7px;background:#eef3f8;color:#0a2540;font:600 15px "Segoe UI",sans-serif;cursor:pointer;padding:0 10px}
+.zoom button:hover{background:#dbe7f3}.zoom button:focus-visible{outline:3px solid #ff5c8a}
+.zoom .zp{min-width:52px;text-align:center;font:600 12.5px "Segoe UI",sans-serif;color:#33506e}
+.zhint{position:absolute;left:12px;bottom:8px;font-size:12px;color:#6f8aa6;pointer-events:none;background:rgba(243,246,250,.85);padding:1px 6px;border-radius:6px}
 #svg a{cursor:pointer}#svg a:hover .card{stroke-width:2.5}
 .key{color:#33506e;font-size:13px;padding:8px 24px 14px;background:#f3f6fa;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
 .key i{display:inline-block;width:26px;height:4px;border-radius:2px;vertical-align:3px;margin-right:6px}
@@ -468,7 +476,7 @@ svg text{font-family:"Segoe UI",system-ui,sans-serif}
 @media(prefers-reduced-motion:no-preference){svg [data-d]{transition:opacity .2s}}
 </style></head><body>
 <header><h1 id="ttl"></h1><p id="sub"></p><div class="bar" id="bar"></div></header>
-<div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network overview"></svg></div>
+<div class="stage" id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network overview"></svg><div class="zoom"><button data-z="out" title="Zoom out (-)" aria-label="Zoom out">&#8722;</button><span class="zp">100%</span><button data-z="in" title="Zoom in (+)" aria-label="Zoom in">+</button><button data-z="width" title="Fit to the window width">Width</button><button data-z="fit" title="Whole diagram (0)">Fit</button><button data-z="one" title="Actual size">1:1</button></div><div class="zhint">Wheel: zoom · drag: pan · double-click: zoom in (Shift: out)</div></div>
 <div class="key" id="key"></div>
 <main><h2>Checks</h2><div class="grid" id="finds"></div>
 <h2>VMkernel networks</h2><div class="scroll"><table><thead><tr><th>Domain</th><th>Cluster</th><th>Service</th><th>VDS / switch</th><th>Port group</th><th>VLAN</th><th>Subnet</th><th>MTU</th><th>Hosts</th></tr></thead><tbody id="nets"></tbody></table></div>
@@ -494,7 +502,33 @@ arr(M.items).filter(i=>i.layer<2).forEach(i=>o.push(G(i)));
 arr(M.links).forEach(l=>{const my=(l.y1+l.y2)/2;
  o.push(`<g data-d="${esc(l.dom)}"><path d="M${l.x1},${l.y1} C${l.x1},${my} ${l.x2},${my} ${l.x2},${l.y2}" fill="none" stroke="${esc(l.c)}" stroke-width="${l.w}" stroke-opacity=".85"><title>${esc(l.tip)}</title></path><text class="halo" x="${l.lx}" y="${l.ly}" text-anchor="middle" fill="#33506e" font-size="11" font-weight="600">${esc(l.label)}${l.down?`<tspan fill="#c0264f"> · ${l.down} down</tspan>`:''}<title>${esc(l.tip)}</title></text></g>`)});
 arr(M.items).filter(i=>i.layer>=2).forEach(i=>o.push(G(i)));
-o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.style.maxWidth=Math.max(M.W,1100)+'px';svg.innerHTML=o.join('');
+o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.innerHTML=o.join('');
+function PZ(svg,stage){
+ const zp=stage.querySelector('.zp');let W=1,H=1,v={x:0,y:0,w:1,h:1},drag=null,moved=false;
+ const cw=()=>stage.clientWidth||1,ch=()=>stage.clientHeight||1;
+ const set=()=>{svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);zp.textContent=Math.round(cw()/v.w*100)+'%'};
+ const size=()=>{const nat=H*Math.min(1,cw()/W)+2;stage.style.height=Math.round(Math.max(380,Math.min(nat,innerHeight*.82)))+'px'};
+ const fit=()=>{const s=Math.min(cw()/W,ch()/H,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=(H-v.h)/2;set()};
+ const fitW=()=>{const s=Math.min(cw()/W,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=H>v.h?0:(H-v.h)/2;set()};
+ const zoom=(f,px=cw()/2,py=ch()/2)=>{const s=cw()/v.w,ns=Math.max(.05,Math.min(8,s*f));f=ns/s;const sx=v.x+px*v.w/cw(),sy=v.y+py*v.h/ch();v.w/=f;v.h/=f;v.x=sx-px*v.w/cw();v.y=sy-py*v.h/ch();set()};
+ const pos=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+ stage.tabIndex=0;
+ stage.addEventListener('wheel',e=>{e.preventDefault();const d=e.deltaY*(e.deltaMode===1?40:e.deltaMode===2?800:1);zoom(Math.exp(-d*.0015),...pos(e))},{passive:false});
+ stage.addEventListener('pointerdown',e=>{moved=false;if(e.button!==0||e.target.closest('.zoom'))return;drag={x:e.clientX,y:e.clientY,id:e.pointerId}});
+ stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!moved&&Math.hypot(dx,dy)<4)return;
+  if(!moved){moved=true;stage.setPointerCapture(drag.id);stage.classList.add('drag')}
+  v.x-=dx*v.w/cw();v.y-=dy*v.h/ch();drag.x=e.clientX;drag.y=e.clientY;set()});
+ const end=()=>{drag=null;stage.classList.remove('drag')};
+ stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+ stage.addEventListener('click',e=>{if(moved){e.preventDefault();e.stopPropagation();moved=false}},true);
+ stage.addEventListener('dblclick',e=>{if(e.target.closest('.zoom'))return;e.preventDefault();zoom(e.shiftKey?1/1.8:1.8,...pos(e))});
+ stage.querySelector('.zoom').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const z=b.dataset.z;
+  if(z==='in')zoom(1.4);else if(z==='out')zoom(1/1.4);else if(z==='fit')fit();else if(z==='width')fitW();else{const cx=v.x+v.w/2,cy=v.y+v.h/2;v.w=cw();v.h=ch();v.x=cx-v.w/2;v.y=cy-v.h/2;set()}});
+ stage.addEventListener('keydown',e=>{if(e.key==='+'||e.key==='=')zoom(1.25);else if(e.key==='-')zoom(.8);else if(e.key==='0')fit();else return;e.preventDefault()});
+ let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{size();fitW()},150)});
+ return{load(w,h){W=w;H=h;size();fitW()}};
+}
+PZ(svg,document.getElementById('stage')).load(M.W,M.H);
 const doms=arr(M.domains).map(d=>d.name),bar=document.getElementById('bar');let focus=null;
 if(doms.length>1){bar.innerHTML=doms.map(d=>`<button data-k="${esc(d)}" aria-pressed="false">${esc(d)}</button>`).join('');
  bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;

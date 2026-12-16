@@ -45,8 +45,10 @@
          takes all of them down).
 
     Output files, per cluster, in -OutputFolder:
-      <prefix>-<cluster>-LLD.html    self-contained page: diagram, filter per traffic,
-                                     tooltips, check results. Opens in any browser, offline.
+      <prefix>-<cluster>-LLD.html    self-contained page: diagram with zoom and pan, filter
+                                     per traffic, host picker (standard nodes or every host,
+                                     first N per site, hosts chosen one by one), tooltips,
+                                     check results. Opens in any browser, offline.
       <prefix>-<cluster>-LLD.drawio  editable diagram for draw.io / diagrams.net
                                      (export to PNG, PDF, SVG or Visio from there)
 
@@ -73,7 +75,8 @@
 
 .PARAMETER MaxHostsPerSite
     Hosts drawn per site before identical hosts are grouped as standard nodes. Default 4.
-    0 = always draw every host.
+    0 = always draw every host. Applies to the draw.io file and to the first view of the HTML
+    page; in the HTML page, the host picker can still show every host or a chosen subset.
 
 .PARAMETER Format
     Html, DrawIo, or both (default).
@@ -120,8 +123,12 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-16) - HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1
+                           buttons, keys + - 0) and pan (drag). Host picker: standard nodes or
+                           every host, first N hosts per site, or hosts chosen one by one; the
+                           diagram and the cabling table are redrawn with the chosen hosts.
       1.1.0 (2026-12-16) - Vendor: server vendor and model on each host (pill in the vendor color,
                            HostVendor / HostModel columns of Get-VdsNetworkMap 1.2.0+), switch
                            vendor from CDP / LLDP (switch drawn in the vendor color).
@@ -175,15 +182,20 @@ param(
     [string]$FilePrefix,
 
     [Parameter(Mandatory = $false)]
-    [switch]$PassThru
+    [switch]$PassThru,
+
+    # Internal: return the layout model of each cluster, write no file (used for the host picker)
+    [Parameter(Mandatory = $false, DontShow)]
+    [switch]$ModelOnly
 )
 
-$ScriptVersion = "1.1.0"
+$ScriptVersion = "1.2.0"
 
 #region --- Helper Functions ---
 
 function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
+    if ($ModelOnly -and $Level -ne 'ERROR') { return }
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "INFO"    { "Cyan" }
@@ -462,8 +474,22 @@ header p{color:#c9e4f7;margin:0 0 10px;font-size:14px}
 .bar button[aria-pressed=true]{background:#fff;color:var(--sea)}
 .bar button:focus-visible{outline:3px solid #ff5c8a;outline-offset:2px}
 .bar i{width:22px;height:4px;border-radius:2px;display:inline-block}
-.stage{background:#f3f6fa;overflow:auto;border-bottom:1px solid #d8e2ec}
-#svg{display:block;min-width:1100px;width:100%;height:auto}
+.stage{position:relative;background:#f3f6fa;overflow:hidden;border-bottom:1px solid #d8e2ec;touch-action:none;cursor:grab;height:70vh}
+.stage.drag{cursor:grabbing}.stage:focus-visible{outline:3px solid #ff5c8a;outline-offset:-3px}
+#svg{display:block;width:100%;height:100%;user-select:none}
+.zoom{position:absolute;right:12px;top:12px;display:flex;gap:4px;align-items:center;background:#ffffff;border:1px solid #c9d6e3;border-radius:10px;padding:4px;box-shadow:0 2px 8px rgba(10,37,64,.15);cursor:default}
+.zoom button{min-width:36px;height:34px;border:0;border-radius:7px;background:#eef3f8;color:#0a2540;font:600 15px "Segoe UI",sans-serif;cursor:pointer;padding:0 10px}
+.zoom button:hover{background:#dbe7f3}.zoom button:focus-visible{outline:3px solid #ff5c8a}
+.zoom .zp{min-width:52px;text-align:center;font:600 12.5px "Segoe UI",sans-serif;color:#33506e}
+.zhint{position:absolute;left:12px;bottom:8px;font-size:12px;color:#6f8aa6;pointer-events:none;background:rgba(243,246,250,.85);padding:1px 6px;border-radius:6px}
+.hp{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 24px;background:#e8eff6;border-bottom:1px solid #d8e2ec;font-size:13.5px;color:#0a2540}
+.hp button{font:600 13px "Segoe UI",sans-serif;min-height:32px;padding:0 12px;border-radius:16px;border:1px solid #9fb6cc;background:#fff;color:#0a2540;cursor:pointer}
+.hp button[aria-pressed=true]{background:#0a2540;color:#fff;border-color:#0a2540}
+.hp .seg{display:inline-flex;gap:4px}.hp input[type=number]{width:64px;font:inherit;padding:3px 6px;border:1px solid #9fb6cc;border-radius:6px}
+.hp details{position:relative}.hp summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center;padding:0 12px;border:1px solid #9fb6cc;border-radius:16px;background:#fff}
+.hp .hl{position:absolute;z-index:5;top:38px;left:0;background:#fff;border:1px solid #c9d6e3;border-radius:10px;box-shadow:0 6px 20px rgba(10,37,64,.2);padding:10px 12px;max-height:60vh;overflow:auto;display:flex;gap:16px;min-width:260px}
+.hp fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}.hp legend{font-weight:700;padding:0 0 4px}
+.hp label{white-space:nowrap;display:flex;gap:6px;align-items:center}
 .key{color:#33506e;font-size:13px;padding:8px 24px 14px;background:#f3f6fa;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
 .key s{display:inline-block;width:26px;height:14px;border-radius:3px;border:1px solid #0a2540;vertical-align:-2px;margin-right:6px;text-decoration:none}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:600}
@@ -478,7 +504,8 @@ svg text{font-family:"Segoe UI",system-ui,sans-serif}
 @media(prefers-reduced-motion:no-preference){svg [data-s]{transition:opacity .2s}}
 </style></head><body>
 <header><h1 id="ttl"></h1><p id="sub"></p><div class="bar" id="bar"></div></header>
-<div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network diagram"></svg></div>
+<div class="hp" id="hp"></div>
+<div class="stage" id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network diagram"></svg><div class="zoom"><button data-z="out" title="Zoom out (-)" aria-label="Zoom out">&#8722;</button><span class="zp">100%</span><button data-z="in" title="Zoom in (+)" aria-label="Zoom in">+</button><button data-z="width" title="Fit to the window width">Width</button><button data-z="fit" title="Whole diagram (0)">Fit</button><button data-z="one" title="Actual size">1:1</button></div><div class="zhint">Wheel: zoom · drag: pan · double-click: zoom in (Shift: out)</div></div>
 <div class="key" id="key"></div>
 <main><h2>Checks</h2><div class="grid" id="finds"></div>
 <h2>Cabling</h2><div class="scroll"><table><thead><tr><th>Host</th><th>vmnic</th><th>Switch</th><th>Uplink</th><th>Speed</th><th>Neighbor</th><th>Port</th><th>PCI</th><th>Driver</th><th>Site</th></tr></thead><tbody id="cab"></tbody></table></div></main>
@@ -494,21 +521,23 @@ const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
 document.getElementById('sub').textContent=`Source: ${M.source} · generated ${M.generated}`;
 document.getElementById('foot').innerHTML=`New-VdsLldDiagram ${esc(M.version)} · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · © ${esc(M.year)} Valentin Collin`;
-const o=[];const tint=['#e6f0fb','#f1e8fb','#e5f5ee','#fcefe2'],edge=['#3b78c4','#8a4fd0','#2f9a6c','#c9792e'];
-arr(M.sites).forEach((s,i)=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[i%4]}" stroke="${edge[i%4]}" stroke-dasharray="6 4"/><text x="${s.x+14}" y="${s.bottomLabel?s.y+s.h-12:s.y+24}" fill="${edge[i%4]}" font-size="15" font-weight="700">${esc(s.name)}</text>`));
-if(M.separator){const S=M.separator,c=M.cloud,cx=c.x+c.w/2,cy=c.y+c.h/2;
+const svg=document.getElementById('svg'),pz=PZ(svg,document.getElementById('stage'));
+function draw(m){
+const o=[],tint=['#e6f0fb','#f1e8fb','#e5f5ee','#fcefe2'],edge=['#3b78c4','#8a4fd0','#2f9a6c','#c9792e'];
+arr(m.sites).forEach((s,i)=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[i%4]}" stroke="${edge[i%4]}" stroke-dasharray="6 4"/><text x="${s.x+14}" y="${s.bottomLabel?s.y+s.h-12:s.y+24}" fill="${edge[i%4]}" font-size="15" font-weight="700">${esc(s.name)}</text>`));
+if(m.separator){const S=m.separator,c=m.cloud,cx=c.x+c.w/2,cy=c.y+c.h/2;
  o.push(`<line x1="${S.x1}" y1="${S.y}" x2="${S.x2}" y2="${S.y}" stroke="#33506e" stroke-width="2" stroke-dasharray="14 8"/>`);
- arr(M.dci).forEach(l=>o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="3"/>`));
+ arr(m.dci).forEach(l=>o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="3"/>`));
  const b=[[.18,.62,.2],[.36,.38,.26],[.6,.34,.3],[.8,.58,.22],[.5,.68,.26]].map(([fx,fy,fr])=>`<ellipse cx="${c.x+c.w*fx}" cy="${c.y+c.h*fy}" rx="${c.w*fr}" ry="${c.h*fr*1.5}"/>`).join('');
  o.push(`<g fill="#ffffff" stroke="#0a2540" stroke-width="2">${b}</g><g fill="#ffffff">${b}</g><text x="${cx}" y="${cy+6}" text-anchor="middle" fill="#0a2540" font-size="16" font-weight="700">${esc(c.label)}</text><text x="${cx}" y="${cy+24}" text-anchor="middle" fill="#33506e" font-size="11.5">${esc(c.sub)}</text>`)}
-arr(M.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="5" stroke-dasharray="2 8" stroke-linecap="round"/><text x="${mx}" y="${l.y1-14}" text-anchor="middle" fill="#0a2540" font-size="12">Inter-site link</text><text x="${mx}" y="${l.y1+28}" text-anchor="middle" fill="#4b6178" font-size="11">not seen by vCenter</text>`)});
-arr(M.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
+arr(m.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="5" stroke-dasharray="2 8" stroke-linecap="round"/><text x="${mx}" y="${l.y1-14}" text-anchor="middle" fill="#0a2540" font-size="12">Inter-site link</text><text x="${mx}" y="${l.y1+28}" text-anchor="middle" fill="#4b6178" font-size="11">not seen by vCenter</text>`)});
+arr(m.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
  o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
-arr(M.switches).forEach(s=>{
+arr(m.switches).forEach(s=>{
  o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="${esc(s.fill||'#0a2540')}" stroke="${esc(s.fill||'#0a2540')}"/><text x="${s.x+14}" y="${s.ty}" fill="${esc(s.tc||'#fff')}" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="${s.tc==='#0a2540'?'#33506e':'#dbe9f6'}" font-size="12">${esc(s.info)}</text>`);
  arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="${s.tc==='#0a2540'?'#0a2540':'#e8f2fb'}" font-size="11.5">${esc(p.label)}</text></g>`));
 });
-arr(M.hosts).forEach(h=>{
+arr(m.hosts).forEach(h=>{
  o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/>${h.count>1?`<rect x="${h.x+6}" y="${h.y-6}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".35"/><rect x="${h.x+12}" y="${h.y-12}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".2"/>`:''}<text x="${h.x+14}" y="${h.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(h.name)}${h.count>1?` <tspan fill="#4b6178" font-size="12" font-weight="400">${esc(arr(h.members).length>2?arr(h.members)[0]+' … '+arr(h.members).slice(-1):arr(h.members).join(', '))}</tspan>`:''}${arr(h.cards).length?` <tspan fill="#4b6178" font-size="11" font-weight="400">${arr(h.cards).map(c=>esc(c.id)+' '+esc(String(c.key).replace(/^0000:/,''))+' '+esc(c.driver)).join(' · ')}</tspan>`:''}${h.fd?` <tspan fill="#4b6178" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
  if(h.vendor){const t=h.vendor.n+(h.model?' · '+h.model:''),pw=16+t.length*6.6,px=h.x+h.w-pw-16;o.push(`<g><title>${esc(h.full)}</title><rect x="${px}" y="${h.y-11}" width="${pw}" height="22" rx="11" fill="${esc(h.vendor.c)}" stroke="#ffffff" stroke-width="1.5"/><text x="${px+pw/2}" y="${h.y+4}" text-anchor="middle" fill="${esc(h.vendor.tc)}" font-size="11.5" font-weight="700">${esc(t)}</text></g>`)}
  arr(h.groups).forEach(g=>{
@@ -519,15 +548,83 @@ arr(M.hosts).forEach(h=>{
    o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
  });
 });
-o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.innerHTML=o.join('');
+if(!arr(m.hosts).length)o.push(`<text x="${m.W/2}" y="${m.H/2}" text-anchor="middle" fill="#4b6178" font-size="20">No host selected</text>`);
+o.push(`<a href="mailto:valentin@vcollin.com"><text x="${m.W-16}" y="${m.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);svg.innerHTML=o.join('');
+applyFocus();pz.load(m.W,m.H)}
+function PZ(svg,stage){
+ const zp=stage.querySelector('.zp');let W=1,H=1,v={x:0,y:0,w:1,h:1},drag=null,moved=false;
+ const cw=()=>stage.clientWidth||1,ch=()=>stage.clientHeight||1;
+ const set=()=>{svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);zp.textContent=Math.round(cw()/v.w*100)+'%'};
+ const size=()=>{const nat=H*Math.min(1,cw()/W)+2;stage.style.height=Math.round(Math.max(380,Math.min(nat,innerHeight*.82)))+'px'};
+ const fit=()=>{const s=Math.min(cw()/W,ch()/H,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=(H-v.h)/2;set()};
+ const fitW=()=>{const s=Math.min(cw()/W,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=H>v.h?0:(H-v.h)/2;set()};
+ const zoom=(f,px=cw()/2,py=ch()/2)=>{const s=cw()/v.w,ns=Math.max(.05,Math.min(8,s*f));f=ns/s;const sx=v.x+px*v.w/cw(),sy=v.y+py*v.h/ch();v.w/=f;v.h/=f;v.x=sx-px*v.w/cw();v.y=sy-py*v.h/ch();set()};
+ const pos=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+ stage.tabIndex=0;
+ stage.addEventListener('wheel',e=>{e.preventDefault();const d=e.deltaY*(e.deltaMode===1?40:e.deltaMode===2?800:1);zoom(Math.exp(-d*.0015),...pos(e))},{passive:false});
+ stage.addEventListener('pointerdown',e=>{moved=false;if(e.button!==0||e.target.closest('.zoom'))return;drag={x:e.clientX,y:e.clientY,id:e.pointerId}});
+ stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!moved&&Math.hypot(dx,dy)<4)return;
+  if(!moved){moved=true;stage.setPointerCapture(drag.id);stage.classList.add('drag')}
+  v.x-=dx*v.w/cw();v.y-=dy*v.h/ch();drag.x=e.clientX;drag.y=e.clientY;set()});
+ const end=()=>{drag=null;stage.classList.remove('drag')};
+ stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+ stage.addEventListener('click',e=>{if(moved){e.preventDefault();e.stopPropagation();moved=false}},true);
+ stage.addEventListener('dblclick',e=>{if(e.target.closest('.zoom'))return;e.preventDefault();zoom(e.shiftKey?1/1.8:1.8,...pos(e))});
+ stage.querySelector('.zoom').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const z=b.dataset.z;
+  if(z==='in')zoom(1.4);else if(z==='out')zoom(1/1.4);else if(z==='fit')fit();else if(z==='width')fitW();else{const cx=v.x+v.w/2,cy=v.y+v.h/2;v.w=cw();v.h=ch();v.x=cx-v.w/2;v.y=cy-v.h/2;set()}});
+ stage.addEventListener('keydown',e=>{if(e.key==='+'||e.key==='=')zoom(1.25);else if(e.key==='-')zoom(.8);else if(e.key==='0')fit();else return;e.preventDefault()});
+ let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{size();fitW()},150)});
+ return{load(w,h){W=w;H=h;size();fitW()}};
+}
+// Host picker: re-pack the chosen hosts of the full layout (every host drawn)
+function layout(B,sel){
+ const m=JSON.parse(JSON.stringify(B)),HG=36,SG=170,mir=!!m.separator,nic={};
+ const hs=arr(m.hosts).filter(h=>sel.has(h.name));let x=40,prev=null;
+ hs.forEach(h=>{if(prev!==null&&h.site!==prev)x=mir?40:x+SG-HG;prev=h.site;const dx=x-h.x;h.x+=dx;
+  arr(h.groups).forEach(g=>{g.x+=dx;arr(g.nics).forEach(n=>{n.x+=dx;n.cx+=dx;n.px=null;nic[n.id]=n});arr(g.vmks).forEach(v=>{v.x+=dx;arr(v.dots).forEach(d=>d.x+=dx)})});x+=h.w+HG});
+ const sws=[],sts=[];
+ arr(m.sites).forEach(st=>{const sh=hs.filter(h=>h.site===st.key);if(!sh.length)return;
+  let x0=Math.min(...sh.map(h=>h.x)),x1=Math.max(...sh.map(h=>h.x+h.w));const span=x1-x0,ss=arr(m.switches).filter(w=>w.site===st.key);
+  if(ss.length){const sw=Math.max(240,Math.min(700,(span-40*(ss.length-1))/ss.length)),tot=sw*ss.length+40*(ss.length-1);let sx=x0+(span-tot)/2;
+   ss.forEach(w=>{const ps=arr(w.ports).filter(p=>nic[p.ni]).sort((a,b)=>nic[a.ni].cx-nic[b.ni].cx),step=sw/Math.max(1,ps.length);
+    ps.forEach((p,k)=>{p.x=Math.round((sx+step*k+step/2)*10)/10;nic[p.ni].px=p.x});
+    w.ports=ps;w.x=Math.round(sx*10)/10;w.w=Math.round(sw*10)/10;sws.push(w);sx+=sw+40;x1=Math.max(x1,sx-40);x0=Math.min(x0,sx-40-sw)})}
+  st.x=x0-22;st.w=x1-x0+44;sts.push(st)});
+ m.cables=arr(m.cables).filter(c=>nic[c.ni]&&nic[c.ni].px!=null).map(c=>{const n=nic[c.ni];c.x1=n.px+c.o;c.x2=n.cx+c.o;return c});
+ m.W=Math.ceil(Math.max(560,...hs.map(h=>h.x+h.w),...sws.map(w=>w.x+w.w))+40);
+ m.hosts=hs;m.switches=sws;m.sites=sts;m.links=[];m.dci=[];
+ if(mir){const c=m.cloud;c.x=Math.round(m.W/2-150);m.separator.x2=m.W-10;
+  sws.forEach(w=>m.dci.push(w.flip?{x1:w.x+w.w/2,y1:w.y+w.h,x2:c.x+c.w/2,y2:c.y+18}:{x1:w.x+w.w/2,y1:w.y,x2:c.x+c.w/2,y2:c.y+c.h-18}))}
+ else for(let i=0;i<sts.length-1;i++){const a=sws.filter(w=>w.site===sts[i].key).pop(),b=sws.find(w=>w.site===sts[i+1].key);if(a&&b)m.links.push({x1:a.x+a.w,y1:a.y+40,x2:b.x,y2:a.y+40})}
+ return m}
+const B=M.full||M,all=arr(B.hosts).map(h=>h.name),hp=document.getElementById('hp');
+const bySite=arr(B.sites).map(s=>({name:s.name,hosts:arr(B.hosts).filter(h=>h.site===s.key).map(h=>h.name)})).filter(s=>s.hosts.length);
+let view=M.full?'std':'all',sel=new Set(all);
+hp.innerHTML=`<b>Hosts</b>${M.full?`<span class="seg"><button data-v="std" title="Identical hosts drawn once">Standard nodes</button><button data-v="all">Every host</button></span>`:''}<label>Show the first <input id="hn" type="number" min="1" max="${Math.max(...bySite.map(s=>s.hosts.length))}" placeholder="all"> per site</label><button data-a="all">All</button><button data-a="none">None</button><details><summary id="hsum"></summary><div class="hl">${bySite.map(s=>`<fieldset><legend>${esc(s.name)}</legend>${s.hosts.map(n=>`<label><input type="checkbox" value="${esc(n)}">${esc(n)}</label>`).join('')}</fieldset>`).join('')}</div></details>`;
+function render(){
+ hp.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===view));
+ hp.querySelectorAll('input[type=checkbox]').forEach(c=>c.checked=sel.has(c.value));
+ document.getElementById('hsum').textContent=`Choose hosts (${view==='std'?all.length:sel.size} / ${all.length})`;
+ draw(view==='std'||sel.size===all.length&&!M.full?M:layout(B,sel));
+ document.getElementById('cab').innerHTML=arr(M.cabling).filter(r=>view==='std'||sel.has(r.h)).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}
+hp.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.v){view=b.dataset.v;if(view==='all'&&!sel.size)sel=new Set(all)}
+ else{sel=new Set(b.dataset.a==='all'?all:[]);view='all';hp.querySelector('#hn').value=''}
+ render()});
+hp.addEventListener('change',e=>{const t=e.target;
+ if(t.id==='hn'){const n=parseInt(t.value,10);sel=new Set(n>0?bySite.flatMap(s=>s.hosts.slice(0,n)):all)}
+ else if(t.type==='checkbox'){if(view==='std')sel=new Set(all);t.checked?sel.add(t.value):sel.delete(t.value);hp.querySelector('#hn').value=''}
+ else return;
+ view='all';render()});
 let focus=null;const bar=document.getElementById('bar');
+function applyFocus(){svg.querySelectorAll('[data-s]').forEach(el=>{el.style.opacity=!focus||el.dataset.s.split(' ').includes(focus)?1:.1})}
 bar.innerHTML=Object.keys(L).filter(k=>k!=='local').map(k=>`<button data-k="${esc(k)}" aria-pressed="false"><i style="background:${esc(L[k].c)}"></i>${esc(L[k].l)}</button>`).join('');
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
- bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));
- svg.querySelectorAll('[data-s]').forEach(el=>{el.style.opacity=!focus||el.dataset.s.split(' ').includes(focus)?1:.1})});
+ bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));applyFocus()});
 document.getElementById('key').innerHTML='<span>Solid = active uplink · dashed = standby · dotted = inferred (NSX TEP, vSS) · line width = speed · dot = uplink used by the VMkernel adapter</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><b style="background:#0a2540;color:#fff;border-radius:7px;padding:0 6px;font-size:11px;margin-right:6px">C1</b>physical card (PCI address)</span><span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
-document.getElementById('cab').innerHTML=arr(M.cabling).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+
 document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
+render();
 }
 </script></body></html>
 '@
@@ -602,6 +699,18 @@ $ROW = 58    # VMkernel row height
 #endregion
 
 $written = [System.Collections.Generic.List[string]]::new()
+
+# Layout with every host drawn (no standard node), for the host picker of the HTML page
+$fullModels = @{}
+if (-not $ModelOnly -and $MaxHostsPerSite -gt 0 -and $Format -contains 'Html') {
+    $selfArgs = @{}
+    foreach ($k in $PSBoundParameters.Keys) { $selfArgs[$k] = $PSBoundParameters[$k] }
+    foreach ($k in @('PassThru', 'Format', 'OutputFolder', 'FilePrefix')) { [void]$selfArgs.Remove($k) }
+    $selfArgs['InputPath'] = $InputPath
+    $selfArgs['MaxHostsPerSite'] = 0
+    $selfArgs['ModelOnly'] = $true
+    foreach ($r in @(& $PSCommandPath @selfArgs)) { if ($r.Cluster) { $fullModels[$r.Cluster] = $r.Model } }
+}
 
 foreach ($cluster in $clusters) {
     Write-Log "Building the LLD of cluster $cluster"
@@ -792,7 +901,7 @@ foreach ($cluster in $clusters) {
                 mtu = $(if ($gNics.Count) { "$($gNics[0].SwitchMtu)" } else { "" })
                 x = $gx; y = $hy + 36; w = $gw; h = $HH - 46; ly = $(if ($flip) { $hy + 52 } else { $hy + 100 }); nics = $nicObjs.ToArray(); vmks = $vmkObjs.ToArray()
             })
-            foreach ($n in $nicObjs) { $nicsAll.Add($n) }
+            foreach ($n in $nicObjs) { $n['id'] = $nicsAll.Count; $nicsAll.Add($n) }
             $gx += $gw + $GG
         }
         $hw = ($gx - $GG + $PAD) - $x
@@ -837,10 +946,10 @@ foreach ($cluster in $clusters) {
                     if ($siteRow.flip) {
                         # Ports on the top edge, label reads downward from the port
                         $p.px = $px; $p.py = $siteRow.sy
-                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy; my = $siteRow.sy; ly = $siteRow.sy + 22; la = 'end'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
+                        $pObjs.Add([ordered]@{ ni = $p.id; label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy; my = $siteRow.sy; ly = $siteRow.sy + 22; la = 'end'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     } else {
                         $p.px = $px; $p.py = $siteRow.sy + $SWH
-                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy + $SWH; my = $siteRow.sy + $SWH - 14; ly = $siteRow.sy + $SWH - 20; la = 'start'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
+                        $pObjs.Add([ordered]@{ ni = $p.id; label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy + $SWH; my = $siteRow.sy + $SWH - 14; ly = $siteRow.sy + $SWH - 20; la = 'start'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     }
                     $k++
                 }
@@ -859,7 +968,7 @@ foreach ($cluster in $clusters) {
         if ($mirror -and $siteRow.flip) { $by = 22; $bh = $siteRow.sy + $SWH + 20 - 22 }
         elseif ($mirror)            { $by = $siteRow.sy - 20; $bh = $siteRow.hy + $HH + 40 - $by }
         else                        { $by = 22; $bh = $Y0 + $HH + 6 }
-        $sites.Add([ordered]@{ name = $siteName; x = $x0 - 22; y = $by; w = ($x1 - $x0) + 44; h = $bh; bottomLabel = ($mirror -and -not $siteRow.flip) })
+        $sites.Add([ordered]@{ key = "$s"; name = $siteName; x = $x0 - 22; y = $by; w = ($x1 - $x0) + 44; h = $bh; bottomLabel = ($mirror -and -not $siteRow.flip) })
     }
     $diagW = [math]::Ceiling((@($hosts | ForEach-Object { $_.x + $_.w }) + @($switches | ForEach-Object { $_.x + $_.w }) | Measure-Object -Maximum).Maximum + 40)
 
@@ -897,7 +1006,7 @@ foreach ($cluster in $clusters) {
             $st = if ($k -eq 'none') { 'n' } else { $n.traffic[$k] }
             $stText = switch ($st) { 'a' { 'active' } 's' { 'standby' } 'i' { 'inferred' } default { 'no VMkernel' } }
             $cables.Add([ordered]@{
-                k = $k; c = $Categories[$k].Color; w = $lw; st = $st; o = $o
+                ni = $n.id; k = $k; c = $Categories[$k].Color; w = $lw; st = $st; o = $o
                 x1 = $n.px + $o; y1 = $n.py; x2 = $n.cx + $o; y2 = $n.ey; down = (-not $n.up)
                 tip = "$($n.host) $($n.nic) ($(if ($n.ul) { $n.ul } else { $n.sw })) <-> $($n.nb) $($n.port)`n$(Get-SpeedText $n.spd) · $($Categories[$k].Label) $stText"
             })
@@ -1002,6 +1111,17 @@ foreach ($cluster in $clusters) {
         generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion; year = (Get-Date).Year
         W = $diagW; H = $diagH; legend = $legend; sites = $sites.ToArray(); links = $links.ToArray(); dci = $dci.ToArray(); cloud = $cloud; separator = $separator
         switches = $switches.ToArray(); hosts = $hosts.ToArray(); cables = $cables.ToArray(); findings = $findings.ToArray(); speeds = $speedLegend; cabling = $cabling
+        mirror = $mirror; full = $null
+    }
+    if ($ModelOnly) {
+        [PSCustomObject]@{ Cluster = $cluster; Model = $model }
+        continue
+    }
+    # Host picker of the HTML page: when hosts are grouped as standard nodes, the page also
+    # carries the layout with every host drawn, re-packed in the browser for the hosts chosen
+    $fm = $fullModels[$cluster]
+    if ($fm -and @($hosts | Where-Object { $_.count -gt 1 }).Count) {
+        $model.full = [ordered]@{ W = $fm.W; H = $fm.H; sites = $fm.sites; links = $fm.links; dci = $fm.dci; cloud = $fm.cloud; separator = $fm.separator; switches = $fm.switches; hosts = $fm.hosts; cables = $fm.cables }
     }
 
     foreach ($f in $findings) {
@@ -1014,7 +1134,7 @@ foreach ($cluster in $clusters) {
 
     #region --- HTML ---
     if ($Format -contains 'Html') {
-        $json = ($model | ConvertTo-Json -Depth 12 -Compress) -replace '</', '<\/'
+        $json = ($model | ConvertTo-Json -Depth 15 -Compress) -replace '</', '<\/'
         $page = $HtmlTemplate.Replace('__MODEL__', $json).Replace('__TITLE__', (ConvertTo-XmlText $model.title))
         Write-Utf8File "$base.html" $page
         $written.Add("$base.html")

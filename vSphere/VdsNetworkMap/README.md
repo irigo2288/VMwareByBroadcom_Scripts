@@ -173,8 +173,10 @@ Draws the high-level view that the per-cluster LLD does not give: every workload
 - **Global**: every domain on one page. In the HTML page, the domain buttons highlight one domain and dim the others.
 - **Domain**: one page per workload domain, with only its clusters and switches.
 
+In both HTML pages, zoom with the mouse wheel, a double-click or the **+ / − / Width / Fit / 1:1** buttons, and drag to pan.
+
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog-new-vcfnetworkoverviewps1))
+- **Version:** 1.2.0 (see [Changelog](#changelog-new-vcfnetworkoverviewps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on the CSV files)
 - **Input:** the output folder of Get-VcfNetworkMap.ps1 (one subfolder per domain + `domains.csv` with type and vCenter), or any folder of Get-VdsNetworkMap.ps1 reports (one subfolder, or one file prefix, per domain)
 
@@ -225,6 +227,7 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-16 | HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1 buttons) and pan (drag) |
 | 1.1.0 | 2026-12-16 | Vendor: server icons and switches in the vendor color with vendor and model, vendor legend, ESXi hardware table. Signature "Made by valentin@vcollin.com" and copyright on the diagrams |
 | 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks |
 
@@ -233,7 +236,7 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.2.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -298,7 +301,7 @@ esx0[1-4]*;Paris
 
 Per cluster:
 
-- `<prefix>-<cluster>-LLD.html`: self-contained page (no internet needed). Click a traffic type to isolate its path, hover any element for its details (IP, port group, active / standby uplinks, switch port...). Checks are listed under the diagram.
+- `<prefix>-<cluster>-LLD.html`: self-contained page (no internet needed). Zoom with the mouse wheel, a double-click or the **+ / − / Width / Fit / 1:1** buttons (keys `+`, `-`, `0`), drag to pan. The **Hosts** bar picks what is drawn: **Standard nodes** (as in draw.io) or **Every host**, the first N hosts of each site, or hosts ticked one by one in **Choose hosts**; the diagram and the cabling table are redrawn with those hosts only. Click a traffic type to isolate its path, hover any element for its details (IP, port group, active / standby uplinks, switch port...). Checks are listed under the diagram.
 - `<prefix>-<cluster>-LLD.drawio`: editable diagram for draw.io / diagrams.net (desktop or web). Export to PNG, SVG, PDF or Visio from there.
 
 **Visio:** open the `.drawio` file in draw.io, then *File > Export as > VSDX*. The shapes stay editable in Visio (boxes, text and lines; the cloud may be converted to a plain shape).
@@ -310,12 +313,13 @@ Per cluster:
 - **Physical cards** are found from the PCI address. A few cards expose their ports behind an internal PCIe switch, on different bus numbers: they would show as two cards. Check against the server inventory if in doubt.
 - **Inter-site links** (DCI, ISL) are not discovered: the link drawn between sites only marks where they are.
 - **Automatic site detection** sees each separate group of cabled switches as a site. Several racks on separate leaf pairs in one site would show as several sites: use `-SiteMap`, `-SiteRegex` or `-NoSiteAutoDetect`.
-- The layout puts every drawn host of a site on one row: large clusters give a wide diagram (scroll in the HTML page, zoom in draw.io).
+- The layout puts every drawn host of a site on one row: large clusters give a wide diagram (zoom, or pick fewer hosts, in the HTML page; zoom in draw.io).
 
 ### Changelog (New-VdsLldDiagram.ps1)
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-16 | HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1 buttons) and pan (drag); host picker: standard nodes or every host, first N hosts per site, or hosts chosen one by one (diagram and cabling table redrawn) |
 | 1.1.0 | 2026-12-16 | Vendor: server vendor and model on each host (pill in the vendor color, needs Get-VdsNetworkMap 1.2.0+), switch vendor from CDP / LLDP (switch drawn in the vendor color) |
 | 1.0.2 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright on the diagram (HTML and draw.io) and in the page footer |
 | 1.0.1 | 2026-12-16 | Fix: error `op_Multiply` (or a wrong layout) on the second cluster when the input holds several clusters, e.g. a workload domain vCenter |
