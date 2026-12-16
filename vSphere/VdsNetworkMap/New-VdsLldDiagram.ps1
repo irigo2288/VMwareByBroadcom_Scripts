@@ -120,8 +120,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.1
+    Version : 1.0.2
     Changelog:
+      1.0.2 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright on the diagram
+                           (HTML and draw.io) and in the page footer.
       1.0.1 (2026-12-16) - Fix: error "op_Multiply" (or wrong layout) on the second cluster when
                            one input holds several clusters: loop variables overwrote layout constants.
       1.0.0 (2026-12-16) - First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV
@@ -173,7 +175,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.1"
+$ScriptVersion = "1.0.2"
 
 #region --- Helper Functions ---
 
@@ -432,7 +434,7 @@ const sp=m=>m<=0?'down':m>=1000?(Math.round(m/100)/10)+'G':m+'M';
 const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
 document.getElementById('sub').textContent=`Source: ${M.source} · generated ${M.generated}`;
-document.getElementById('foot').textContent=`New-VdsLldDiagram ${M.version} · Valentin Collin`;
+document.getElementById('foot').innerHTML=`New-VdsLldDiagram ${esc(M.version)} · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · © ${esc(M.year)} Valentin Collin`;
 const o=[];const tint=['#e6f0fb','#f1e8fb','#e5f5ee','#fcefe2'],edge=['#3b78c4','#8a4fd0','#2f9a6c','#c9792e'];
 arr(M.sites).forEach((s,i)=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[i%4]}" stroke="${edge[i%4]}" stroke-dasharray="6 4"/><text x="${s.x+14}" y="${s.bottomLabel?s.y+s.h-12:s.y+24}" fill="${edge[i%4]}" font-size="15" font-weight="700">${esc(s.name)}</text>`));
 if(M.separator){const S=M.separator,c=M.cloud,cx=c.x+c.w/2,cy=c.y+c.h/2;
@@ -457,7 +459,7 @@ arr(M.hosts).forEach(h=>{
    o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
  });
 });
-const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.innerHTML=o.join('');
+o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.innerHTML=o.join('');
 let focus=null;const bar=document.getElementById('bar');
 bar.innerHTML=Object.keys(L).filter(k=>k!=='local').map(k=>`<button data-k="${esc(k)}" aria-pressed="false"><i style="background:${esc(L[k].c)}"></i>${esc(L[k].l)}</button>`).join('');
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
@@ -621,10 +623,10 @@ foreach ($cluster in $clusters) {
         $hyB = $syB + $SWH + 170
         $rowOf[$siteOrder[0]] = @{ hy = $hyA; sy = $syA; flip = $true }
         $rowOf[$siteOrder[1]] = @{ hy = $hyB; sy = $syB; flip = $false }
-        $diagH = $hyB + $HH + 80
+        $diagH = $hyB + $HH + 104
     } else {
         foreach ($s in $siteOrder) { $rowOf[$s] = @{ hy = $Y0; sy = $SWY; flip = $false } }
-        $diagH = $Y0 + $HH + 50
+        $diagH = $Y0 + $HH + 74
     }
 
     # Readability rule: up to -MaxHostsPerSite hosts drawn per site. Above that, hosts with the
@@ -930,7 +932,7 @@ foreach ($cluster in $clusters) {
     })
     $model = [ordered]@{
         title = "Network LLD - $cluster"; cluster = $cluster; source = (Split-Path -Path $prefixPath -Leaf)
-        generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion
+        generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion; year = (Get-Date).Year
         W = $diagW; H = $diagH; legend = $legend; sites = $sites.ToArray(); links = $links.ToArray(); dci = $dci.ToArray(); cloud = $cloud; separator = $separator
         switches = $switches.ToArray(); hosts = $hosts.ToArray(); cables = $cables.ToArray(); findings = $findings.ToArray(); speeds = $speedLegend; cabling = $cabling
     }
@@ -1044,7 +1046,8 @@ foreach ($cluster in $clusters) {
         }
         # Legend
         $ly = $diagH + 10; $lx = 40
-        [void](Add-Cell "<b>$(ConvertTo-XmlText $model.title)</b> · $($model.generated) · source $(ConvertTo-XmlText $model.source) · New-VdsLldDiagram $ScriptVersion" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 900 22 "")
+        [void](Add-Cell "<b>$(ConvertTo-XmlText $model.title)</b> · $($model.generated) · source $(ConvertTo-XmlText $model.source) · New-VdsLldDiagram $ScriptVersion · Made by valentin@vcollin.com · © $((Get-Date).Year) Valentin Collin" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1300 22 "")
+        [void](Add-Cell "Made by valentin@vcollin.com · © $((Get-Date).Year) Valentin Collin" "$($txt)align=right;fontSize=12;fontStyle=1;fontColor=#6f8aa6;" ($diagW - 420) ($diagH - 28) 400 20 "")
         $ly += 30
         foreach ($k in $legend.Keys) {
             $script:cellId++

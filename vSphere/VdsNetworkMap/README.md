@@ -111,7 +111,7 @@ Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager 
 - **Author:** Valentin Collin (valentin@vcollin.com)
 - **Version:** 1.1.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
-- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.1+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
+- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
 | # | Step | How |
 |---|---|---|
@@ -162,7 +162,7 @@ $cred = Get-Credential administrator@vsphere.local
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
+| 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html`, signature and copyright in the index footer |
 | 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
 
 ## Network overview (New-VcfNetworkOverview.ps1)
@@ -222,14 +222,14 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks |
+| 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks, signature "Made by valentin@vcollin.com" and copyright on the diagrams |
 
 ## Network LLD diagram (New-VdsLldDiagram.ps1)
 
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.1 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.0.2 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -312,6 +312,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.2 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright on the diagram (HTML and draw.io) and in the page footer |
 | 1.0.1 | 2026-12-16 | Fix: error `op_Multiply` (or a wrong layout) on the second cluster when the input holds several clusters, e.g. a workload domain vCenter |
 | 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, physical card badges and card redundancy check, cabling table, checks |
 

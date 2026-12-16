@@ -111,7 +111,8 @@
     Changelog:
       1.0.0 (2026-12-16) - First version: global and per domain network overview (HTML and
                            draw.io) from Get-VdsNetworkMap reports: domains, clusters, switches
-                           per site, aggregated links, VMkernel networks, cross-domain checks.
+                           per site, aggregated links, VMkernel networks, cross-domain checks,
+                           signature "Made by valentin@vcollin.com" and copyright on the diagrams.
 
     Windows PowerShell 5.1 or PowerShell 7+. No module needed.
     Same CSV files as New-VdsLldDiagram.ps1 (Get-VdsNetworkMap.ps1 1.0.0+, 1.1.0+ for the
@@ -418,7 +419,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
 document.getElementById('sub').textContent=`${M.subtitle} · generated ${M.generated}`;
-document.getElementById('foot').textContent=`New-VcfNetworkOverview ${M.version} · Valentin Collin`;
+document.getElementById('foot').innerHTML=`New-VcfNetworkOverview ${esc(M.version)} · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · © ${esc(M.year)} Valentin Collin`;
 const o=[];
 const P=s=>{const t=s.tip?`<title>${esc(s.tip)}</title>`:'';
  if(s.t==='r')return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.r}" fill="${esc(s.f)}" stroke="${esc(s.s)}" stroke-width="${s.sw}"${s.da?` stroke-dasharray="${esc(s.da)}"`:''}${s.op?` fill-opacity="${s.op}"`:''}>${t}</rect>`;
@@ -430,7 +431,7 @@ arr(M.items).filter(i=>i.layer<2).forEach(i=>o.push(G(i)));
 arr(M.links).forEach(l=>{const my=(l.y1+l.y2)/2;
  o.push(`<g data-d="${esc(l.dom)}"><path d="M${l.x1},${l.y1} C${l.x1},${my} ${l.x2},${my} ${l.x2},${l.y2}" fill="none" stroke="${esc(l.c)}" stroke-width="${l.w}" stroke-opacity=".85"><title>${esc(l.tip)}</title></path><text class="halo" x="${l.lx}" y="${l.ly}" text-anchor="middle" fill="#33506e" font-size="11" font-weight="600">${esc(l.label)}${l.down?`<tspan fill="#c0264f"> · ${l.down} down</tspan>`:''}<title>${esc(l.tip)}</title></text></g>`)});
 arr(M.items).filter(i=>i.layer>=2).forEach(i=>o.push(G(i)));
-const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.style.maxWidth=Math.max(M.W,1100)+'px';svg.innerHTML=o.join('');
+o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.style.maxWidth=Math.max(M.W,1100)+'px';svg.innerHTML=o.join('');
 const doms=arr(M.domains).map(d=>d.name),bar=document.getElementById('bar');let focus=null;
 if(doms.length>1){bar.innerHTML=doms.map(d=>`<button data-k="${esc(d)}" aria-pressed="false">${esc(d)}</button>`).join('');
  bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
@@ -852,7 +853,7 @@ function New-OverviewModel {
             })
         }
     }
-    $diagH = if ($twoSites) { $bottomRowY + $OV_SW_H + 56 } else { $domBottom + 40 }
+    $diagH = if ($twoSites) { $bottomRowY + $OV_SW_H + 80 } else { $domBottom + 64 }
 
     # Links, with spread anchors on the cards and the switches
     $swOf = @{}; foreach ($s in $swBoxes) { $swOf[$s.name] = $s }
@@ -1016,7 +1017,7 @@ function New-OverviewModel {
     $svcLegend = @($CatOrder | Where-Object { $_ -ne 'unk' } | Where-Object { $k2 = $_; @($cls | Where-Object { @($_.Services | Where-Object { $_.Cat -eq $k2 }).Count }).Count } | ForEach-Object { [ordered]@{ c = $Categories[$_].Color; l = $Categories[$_].Label } })
 
     return [ordered]@{
-        title = $ViewTitle; subtitle = $Subtitle; generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion
+        title = $ViewTitle; subtitle = $Subtitle; generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion; year = (Get-Date).Year
         W = [math]::Round($diagW); H = [math]::Round($diagH)
         domains = @($domainBoxes | ForEach-Object { [ordered]@{ name = $_.name } }); items = $items.ToArray(); links = $linkObjs.ToArray()
         findings = $findings.ToArray(); networks = @($networks); switchTable = @($switchTable); speeds = $speedLegend; services = $svcLegend
@@ -1087,7 +1088,8 @@ function Write-OverviewDrawIo {
     }
     foreach ($it in @($Model.items | Where-Object { $_.layer -ge 2 })) { Add-Item $it }
     $ly = $Model.H + 10; $lx = 40
-    Add-Box "<b>$(ConvertTo-XmlText $Model.title)</b> · $(ConvertTo-XmlText $Model.subtitle) · $($Model.generated) · New-VcfNetworkOverview $ScriptVersion" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1100 22 "" ""
+    Add-Box "<b>$(ConvertTo-XmlText $Model.title)</b> · $(ConvertTo-XmlText $Model.subtitle) · $($Model.generated) · New-VcfNetworkOverview $ScriptVersion · Made by valentin@vcollin.com · © $($Model.year) Valentin Collin" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1300 22 "" ""
+    Add-Box "Made by valentin@vcollin.com · © $($Model.year) Valentin Collin" "$($txt)align=right;fontSize=12;fontStyle=1;fontColor=#6f8aa6;" ($Model.W - 420) ($Model.H - 28) 400 20 "" ""
     $ly += 30
     foreach ($s in $Model.speeds) {
         $script:cid++
