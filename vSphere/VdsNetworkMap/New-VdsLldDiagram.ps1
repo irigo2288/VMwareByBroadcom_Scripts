@@ -20,13 +20,24 @@
          Line color = traffic (Management, vMotion, vSAN, NSX TEP...), line width = link speed.
       4. Assigns each host and switch to a site, in this order:
            -SiteMap file (host or switch name -> site), then the vSAN fault domain of the host
-           (VsanFaultDomain column, Get-VdsNetworkMap 1.1.0+), then -SiteRegex on the switch name.
+           (VsanFaultDomain column, Get-VdsNetworkMap 1.1.0+), then -SiteRegex on the switch name,
+           then automatic detection: hosts and switches cabled together form one site, named
+           after the switch name token that differs between sites ("SW-NLDW6_1_05_A" -> NLDW6).
+           Automatic detection sees each separate switch group as a site: with several racks
+           on separate leaf pairs in one site, use -SiteMap or -SiteRegex, or -NoSiteAutoDetect.
          Sites are drawn as colored bands. With two sites (stretched cluster), the second site
          is drawn below the first one, mirrored: the switches of both sites face each other on
          each side of a separator, joined through an inter-site cloud (DCI / WAN, drawn as a
          reminder only: vCenter does not see it). With three sites or more, sites are side by
          side, joined by a dotted inter-site link.
-      5. Runs a few checks: switch redundancy per VDS, link down, link up without neighbor,
+      5. Keeps large clusters readable: above -MaxHostsPerSite hosts (default 4) in a site,
+         hosts with the same network configuration (switches, uplinks, speeds, neighbor
+         switches, VMkernel adapters, VLANs, MTU, teaming; not IPs or switch ports) are drawn
+         once, as a "Standard node xN" card. Switch port labels then show "+N". Every host and
+         port stays listed in the cabling table of the HTML page.
+      6. Shows interface types: vmnic and switch port color = link speed (1G, 10G, 25G, 40/50G,
+         100G), red border = link down, dashed border = USB NIC (BMC).
+      7. Runs a few checks: switch redundancy per VDS, link down, link up without neighbor,
          VMkernel adapter without service, MTU (VMkernel vs switch vs physical port), mixed
          link speeds on one VDS.
 
@@ -54,6 +65,13 @@
     Regular expression applied to the neighbor switch name; the first capture group is the
     site. Example: '^SW-([^_]+)_' gives "NLDW6" for "SW-NLDW6_1_05_A".
 
+.PARAMETER NoSiteAutoDetect
+    Do not detect sites from the cabling and the switch names.
+
+.PARAMETER MaxHostsPerSite
+    Hosts drawn per site before identical hosts are grouped as standard nodes. Default 4.
+    0 = always draw every host.
+
 .PARAMETER Format
     Html, DrawIo, or both (default).
 
@@ -72,6 +90,11 @@
     .\New-VdsLldDiagram.ps1 -InputPath C:\Reports\VdsNetworkMap-20261216-091821-Uplinks.csv -ClusterName "wld01-cl01" -SiteRegex '^SW-([^_]+)_'
 
     One cluster, site taken from the switch names.
+
+.EXAMPLE
+    .\New-VdsLldDiagram.ps1 -InputPath C:\Reports -MaxHostsPerSite 0
+
+    Draws every host, even on a large cluster (no standard node).
 
 .EXAMPLE
     .\New-VdsLldDiagram.ps1 -InputPath C:\Reports -SiteMap .\sites.csv -Format Html
@@ -94,8 +117,10 @@
     Changelog:
       1.0.0 (2026-12-16) - First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV
                            reports, traffic colors, link speed, active / standby / inferred paths,
-                           sites (mapping file, vSAN fault domain, switch name regex), two-site
-                           mirrored layout with inter-site cloud, checks.
+                           sites (mapping file, vSAN fault domain, switch name regex, automatic
+                           detection), two-site mirrored layout with inter-site cloud, standard
+                           nodes above -MaxHostsPerSite, interface colors by speed, cabling table,
+                           checks.
 
     Windows PowerShell 5.1 or PowerShell 7+. No module needed.
     The teaming of NSX TEP adapters is set in the NSX uplink profile, not visible in vCenter:
@@ -116,6 +141,13 @@ param(
 
     [Parameter(Mandatory = $false)]
     [string]$SiteRegex,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoSiteAutoDetect,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateRange(0, 100)]
+    [int]$MaxHostsPerSite = 4,
 
     [Parameter(Mandatory = $false)]
     [ValidateSet("Html", "DrawIo")]
@@ -218,6 +250,81 @@ function Get-Majority {
     return ($v | Group-Object | Sort-Object Count -Descending | Select-Object -First 1).Name
 }
 
+# Color of a vmnic / switch port by link speed
+function Get-SpeedClass {
+    param([int]$SpeedMb, [bool]$Up)
+    if (-not $Up -or $SpeedMb -le 0) { return @{ Key = 'down'; Color = '#e5e7eb'; Label = 'Down' } }
+    if ($SpeedMb -le 1000)  { return @{ Key = '1g';   Color = '#d5dde6'; Label = '1G or less' } }
+    if ($SpeedMb -le 10000) { return @{ Key = '10g';  Color = '#8fd3ff'; Label = '10G' } }
+    if ($SpeedMb -le 25000) { return @{ Key = '25g';  Color = '#7ee0b5'; Label = '25G' } }
+    if ($SpeedMb -le 50000) { return @{ Key = '50g';  Color = '#ffd166'; Label = '40/50G' } }
+    return @{ Key = '100g'; Color = '#f4a6d7'; Label = '100G+' }
+}
+
+# Network signature of a host: two hosts with the same signature are drawn once
+# ("standard node"). IPs, MACs and switch ports are left out on purpose.
+function Get-HostSignature {
+    param($HostUplinks, $HostVmks)
+    $parts = @($HostUplinks | Sort-Object Switch, Uplink, Vmnic | ForEach-Object {
+        "$($_.SwitchType)|$($_.Switch)|$($_.SwitchMtu)|$($_.Uplink)|$($_.Vmnic)|$($_.SpeedMb)|$($_.LinkUp)|$(Get-SwitchName $_.NeighborSwitch)|$($_.CdpMtu)"
+    })
+    $parts += @($HostVmks | Sort-Object Vmk | ForEach-Object {
+        $pg = if ("$($_.PortGroup)".StartsWith('(port ')) { 'distributed port' } else { "$($_.PortGroup)" }
+        (@($_.Vmk, $_.Services, $_.TcpIpStack, $_.Switch, $pg, $_.Vlan, $_.Mtu, $_.ActiveUplinks, $_.StandbyUplinks, $_.Dhcp) -join '|')
+    })
+    return ($parts -join ';')
+}
+
+# Automatic site detection from the cabling: hosts and switches that are connected together
+# form one group (a site); the site name is the first switch name token that is the same
+# for every switch of a group and different between groups ("SW-NLDW6_1_05_A" -> "NLDW6").
+function Get-AutoSwitchSite {
+    param($Rows, [string[]]$Switches)
+    $result = @{}
+    if (-not $Switches -or $Switches.Count -eq 0) { return $result }
+    $adj = @{}
+    foreach ($r in $Rows) {
+        if (-not $r.NeighborSwitch) { continue }
+        $s = "s:" + (Get-SwitchName $r.NeighborSwitch); $h = "h:" + $r.VMHost
+        foreach ($pair in @(@($s, $h), @($h, $s))) {
+            if (-not $adj.ContainsKey($pair[0])) { $adj[$pair[0]] = [System.Collections.Generic.HashSet[string]]::new() }
+            [void]$adj[$pair[0]].Add($pair[1])
+        }
+    }
+    $comp = @{}; $n = 0
+    foreach ($k in @($adj.Keys | Sort-Object)) {
+        if ($comp.ContainsKey($k)) { continue }
+        $n++; $comp[$k] = $n
+        $q = [System.Collections.Generic.Queue[string]]::new(); $q.Enqueue($k)
+        while ($q.Count -gt 0) {
+            $c = $q.Dequeue()
+            foreach ($nb in $adj[$c]) { if (-not $comp.ContainsKey($nb)) { $comp[$nb] = $n; $q.Enqueue($nb) } }
+        }
+    }
+    $tok = @{}
+    foreach ($s in $Switches) { $tok[$s] = @($s -split '[-_.\s]+' | Where-Object { $_ }) }
+    $groups = @($Switches | Group-Object { $comp["s:$_"] } | Sort-Object { ($_.Group | Sort-Object | Select-Object -First 1) })
+    $maxLen = ($Switches | ForEach-Object { $tok[$_].Count } | Measure-Object -Maximum).Maximum
+    $generic = '^(sw|switch|leaf|tor|spine|core|bl|lf|n\d+k|\d{1,2}|[a-d])$'
+    for ($i = 0; $i -lt $maxLen; $i++) {
+        $vals = @(); $ok = $true
+        foreach ($g in $groups) {
+            $u = @($g.Group | ForEach-Object { $t = $tok[$_]; if ($i -lt $t.Count) { $t[$i] } else { '' } } | Sort-Object -Unique)
+            if ($u.Count -ne 1 -or -not $u[0]) { $ok = $false; break }
+            $vals += $u[0]
+        }
+        if (-not $ok) { continue }
+        if ($groups.Count -eq 1 -and $vals[0] -match $generic) { continue }
+        if (@($vals | Sort-Object -Unique).Count -ne $groups.Count) { continue }
+        for ($j = 0; $j -lt $groups.Count; $j++) { foreach ($s in $groups[$j].Group) { $result[$s] = $vals[$j] } }
+        return $result
+    }
+    if ($groups.Count -gt 1) {
+        for ($j = 0; $j -lt $groups.Count; $j++) { foreach ($s in $groups[$j].Group) { $result[$s] = "Site $($j + 1)" } }
+    }
+    return $result
+}
+
 function ConvertTo-XmlText {
     param([string]$Text)
     return [System.Security.SecurityElement]::Escape("$Text")
@@ -270,9 +377,12 @@ header p{color:#c9e4f7;margin:0 0 10px;font-size:14px}
 .bar button[aria-pressed=true]{background:#fff;color:var(--sea)}
 .bar button:focus-visible{outline:3px solid #ff5c8a;outline-offset:2px}
 .bar i{width:22px;height:4px;border-radius:2px;display:inline-block}
-.stage{background:var(--sea);overflow:auto}
+.stage{background:#f3f6fa;overflow:auto;border-bottom:1px solid #d8e2ec}
 #svg{display:block;min-width:1100px;width:100%;height:auto}
-.key{color:#9cb3c9;font-size:13px;padding:8px 24px 14px;background:var(--sea);margin:0}
+.key{color:#33506e;font-size:13px;padding:8px 24px 14px;background:#f3f6fa;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
+.key s{display:inline-block;width:26px;height:14px;border-radius:3px;border:1px solid #0a2540;vertical-align:-2px;margin-right:6px;text-decoration:none}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto;max-height:520px}
 main{padding:10px 24px 40px;max-width:1300px}
 h2{font-size:24px;margin:26px 0 12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
@@ -284,8 +394,9 @@ svg text{font-family:"Segoe UI",system-ui,sans-serif}
 </style></head><body>
 <header><h1 id="ttl"></h1><p id="sub"></p><div class="bar" id="bar"></div></header>
 <div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network diagram"></svg></div>
-<p class="key">Solid line = active uplink · dashed = standby · dotted = inferred (NSX TEP, Standard vSwitch) · line width = link speed · dot under a vmnic = uplink used by the VMkernel adapter. Click a traffic type to isolate its path, hover any item for details.</p>
-<main><h2>Checks</h2><div class="grid" id="finds"></div></main>
+<div class="key" id="key"></div>
+<main><h2>Checks</h2><div class="grid" id="finds"></div>
+<h2>Cabling</h2><div class="scroll"><table><thead><tr><th>Host</th><th>vmnic</th><th>Switch</th><th>Uplink</th><th>Speed</th><th>Neighbor</th><th>Port</th><th>Site</th></tr></thead><tbody id="cab"></tbody></table></div></main>
 <footer id="foot"></footer>
 <script>
 {
@@ -297,28 +408,28 @@ const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
 document.getElementById('sub').textContent=`Source: ${M.source} · generated ${M.generated}`;
 document.getElementById('foot').textContent=`New-VdsLldDiagram ${M.version} · Valentin Collin`;
-const o=[];const tint=['#123a63','#3a1d4f','#14452f','#4a3112'],edge=['#8fd3ff','#c77dff','#19c98f','#ffb020'];
-arr(M.sites).forEach((s,i)=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[i%4]}" fill-opacity=".55" stroke="${edge[i%4]}" stroke-opacity=".4"/><text x="${s.x+14}" y="${s.bottomLabel?s.y+s.h-12:s.y+24}" fill="${edge[i%4]}" font-size="15" font-weight="700">${esc(s.name)}</text>`));
+const o=[];const tint=['#e6f0fb','#f1e8fb','#e5f5ee','#fcefe2'],edge=['#3b78c4','#8a4fd0','#2f9a6c','#c9792e'];
+arr(M.sites).forEach((s,i)=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[i%4]}" stroke="${edge[i%4]}" stroke-dasharray="6 4"/><text x="${s.x+14}" y="${s.bottomLabel?s.y+s.h-12:s.y+24}" fill="${edge[i%4]}" font-size="15" font-weight="700">${esc(s.name)}</text>`));
 if(M.separator){const S=M.separator,c=M.cloud,cx=c.x+c.w/2,cy=c.y+c.h/2;
- o.push(`<line x1="${S.x1}" y1="${S.y}" x2="${S.x2}" y2="${S.y}" stroke="#c9e4f7" stroke-width="2" stroke-dasharray="14 8" stroke-opacity=".7"/>`);
- arr(M.dci).forEach(l=>o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#fff" stroke-width="3" stroke-opacity=".8"/>`));
+ o.push(`<line x1="${S.x1}" y1="${S.y}" x2="${S.x2}" y2="${S.y}" stroke="#33506e" stroke-width="2" stroke-dasharray="14 8"/>`);
+ arr(M.dci).forEach(l=>o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="3"/>`));
  const b=[[.18,.62,.2],[.36,.38,.26],[.6,.34,.3],[.8,.58,.22],[.5,.68,.26]].map(([fx,fy,fr])=>`<ellipse cx="${c.x+c.w*fx}" cy="${c.y+c.h*fy}" rx="${c.w*fr}" ry="${c.h*fr*1.5}"/>`).join('');
- o.push(`<g fill="#e8f2fb" stroke="none">${b}</g><text x="${cx}" y="${cy+6}" text-anchor="middle" fill="#0a2540" font-size="16" font-weight="700">${esc(c.label)}</text><text x="${cx}" y="${cy+24}" text-anchor="middle" fill="#33506e" font-size="11.5">${esc(c.sub)}</text>`)}
-arr(M.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#fff" stroke-width="5" stroke-dasharray="2 8" stroke-linecap="round"/><text x="${mx}" y="${l.y1-14}" text-anchor="middle" fill="#fff" font-size="12">Inter-site link</text><text x="${mx}" y="${l.y1+28}" text-anchor="middle" fill="#9cb3c9" font-size="11">not seen by vCenter</text>`)});
+ o.push(`<g fill="#ffffff" stroke="#0a2540" stroke-width="2">${b}</g><g fill="#ffffff">${b}</g><text x="${cx}" y="${cy+6}" text-anchor="middle" fill="#0a2540" font-size="16" font-weight="700">${esc(c.label)}</text><text x="${cx}" y="${cy+24}" text-anchor="middle" fill="#33506e" font-size="11.5">${esc(c.sub)}</text>`)}
+arr(M.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="${l.y1}" x2="${l.x2}" y2="${l.y2}" stroke="#0a2540" stroke-width="5" stroke-dasharray="2 8" stroke-linecap="round"/><text x="${mx}" y="${l.y1-14}" text-anchor="middle" fill="#0a2540" font-size="12">Inter-site link</text><text x="${mx}" y="${l.y1+28}" text-anchor="middle" fill="#4b6178" font-size="11">not seen by vCenter</text>`)});
 arr(M.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
  o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
 arr(M.switches).forEach(s=>{
- o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="#0d2d4f" stroke="#8fd3ff" stroke-width="1.5"/><text x="${s.x+14}" y="${s.ty}" fill="#fff" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="#9cb3c9" font-size="12">${esc(s.info)}</text>`);
- arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="#8fd3ff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="#e8f2fb" font-size="11.5">${esc(p.label)}</text></g>`));
+ o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="#0a2540" stroke="#0a2540"/><text x="${s.x+14}" y="${s.ty}" fill="#fff" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="#9cb3c9" font-size="12">${esc(s.info)}</text>`);
+ arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="#e8f2fb" font-size="11.5">${esc(p.label)}</text></g>`));
 });
 arr(M.hosts).forEach(h=>{
- o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#0a2540" stroke="#fff" stroke-opacity=".5"/><text x="${h.x+14}" y="${h.y+24}" fill="#fff" font-size="16" font-weight="700">${esc(h.name)}${h.fd?` <tspan fill="#9cb3c9" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
+ o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/>${h.count>1?`<rect x="${h.x+6}" y="${h.y-6}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".35"/><rect x="${h.x+12}" y="${h.y-12}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".2"/>`:''}<text x="${h.x+14}" y="${h.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(h.name)}${h.count>1?` <tspan fill="#4b6178" font-size="12" font-weight="400">${esc(arr(h.members).length>4?arr(h.members).slice(0,2).join(', ')+' … '+arr(h.members).slice(-1):arr(h.members).join(', '))}</tspan>`:''}${h.fd?` <tspan fill="#4b6178" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
  arr(h.groups).forEach(g=>{
-  o.push(`<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="6" fill="${g.type==='VDS'?'#103457':'#1a2b3c'}" stroke="#2c4d70"/><text x="${g.x+8}" y="${g.ly}" fill="#c9e4f7" font-size="11.5" font-weight="600">${esc(g.label)}${g.type==='VDS'?' · VDS · MTU '+esc(g.mtu):''}</text>`);
-  arr(g.nics).forEach(n=>o.push(`<g><title>${esc(n.nic)} · ${esc(n.ul||g.type)} · ${sp(n.spd)} · ${n.up?'up':'down'}${n.nb?'\n'+esc(n.nb)+' '+esc(n.port):'\nno CDP/LLDP neighbor'}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="5" fill="${n.up?'#8fd3ff':'#56708a'}"/><text x="${n.cx}" y="${n.y+16}" text-anchor="middle" fill="#0a2540" font-size="13" font-weight="700">${esc(n.nic)}</text><text x="${n.cx}" y="${n.y+31}" text-anchor="middle" fill="#0a2540" font-size="11">${esc(n.ul||g.type)} · ${sp(n.spd)}</text></g>${n.up&&!n.nb&&g.type!=='vSS'?`<text x="${n.cx}" y="${n.ey===n.y?n.y-8:n.ey+16}" text-anchor="middle" fill="#ff5c8a" font-size="11">no neighbor</text>`:''}`));
+  o.push(`<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="6" fill="${g.type==='VDS'?'#e3eef9':'#eef0f2'}" stroke="#9fb6cc"/><text x="${g.x+8}" y="${g.ly}" fill="#33506e" font-size="11.5" font-weight="600">${esc(g.label)}${g.type==='VDS'?' · VDS · MTU '+esc(g.mtu):''}</text>`);
+  arr(g.nics).forEach(n=>o.push(`<g><title>${esc(n.nic)} · ${esc(n.ul||g.type)} · ${sp(n.spd)} · ${n.up?'up':'down'}${n.nb?'\n'+esc(n.nb)+' '+esc(n.port):'\nno CDP/LLDP neighbor'}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="5" fill="${esc(n.fill)}" stroke="${n.up?'#0a2540':'#ff5c8a'}" stroke-width="${n.up?1:2}" ${n.usb?'stroke-dasharray="4 3"':''}/><text x="${n.cx}" y="${n.y+16}" text-anchor="middle" fill="#0a2540" font-size="13" font-weight="700">${esc(n.nic)}</text><text x="${n.cx}" y="${n.y+31}" text-anchor="middle" fill="#0a2540" font-size="11">${n.usb?'USB · ':''}${esc(n.ul||g.type)} · ${n.up?sp(n.spd):'DOWN'}</text></g>${n.up&&!n.nb&&g.type!=='vSS'?`<text x="${n.cx}" y="${n.ey===n.y?n.y-8:n.ey+16}" text-anchor="middle" fill="#ff5c8a" font-size="11">no neighbor</text>`:''}`));
   arr(g.vmks).forEach(v=>{const cats=arr(v.cats),k=cats[0],c=col(k),unk=cats.includes('unk');
    const dots=arr(v.dots).map(d=>d.st==='a'?`<circle cx="${d.x}" cy="${d.y}" r="4.5" fill="${c}"/>`:d.st==='s'?`<circle cx="${d.x}" cy="${d.y}" r="4" fill="none" stroke="${c}" stroke-width="1.6"/>`:`<circle cx="${d.x}" cy="${d.y}" r="4" fill="none" stroke="${c}" stroke-dasharray="1.5 1.5"/>`).join('');
-   o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#0a2540" stroke="${unk?'#ff5c8a':'#2c4d70'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#fff" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#9cb3c9" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
+   o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
  });
 });
 const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.innerHTML=o.join('');
@@ -327,6 +438,8 @@ bar.innerHTML=Object.keys(L).filter(k=>k!=='local').map(k=>`<button data-k="${es
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
  bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));
  svg.querySelectorAll('[data-s]').forEach(el=>{el.style.opacity=!focus||el.dataset.s.split(' ').includes(focus)?1:.1})});
+document.getElementById('key').innerHTML='<span>Solid = active uplink · dashed = standby · dotted = inferred (NSX TEP, vSS) · line width = speed · dot = uplink used by the VMkernel adapter</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
+document.getElementById('cab').innerHTML=arr(M.cabling).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
 document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
 }
 </script></body></html>
@@ -363,7 +476,7 @@ $allUplinks = Import-DelimitedFile $uplinkCsv
 $allVmks    = Import-DelimitedFile $vmkCsv
 Write-Log "Read $($allUplinks.Count) vmnic(s) and $($allVmks.Count) VMkernel adapter(s) from $prefixPath-*.csv"
 if ($allUplinks.Count -gt 0 -and -not ($allUplinks[0].PSObject.Properties.Name -contains 'VsanFaultDomain')) {
-    Write-Log "No VsanFaultDomain column (reports from Get-VdsNetworkMap before 1.1.0): sites come from -SiteMap / -SiteRegex only." "INFO"
+    Write-Log "No VsanFaultDomain column (reports from Get-VdsNetworkMap before 1.1.0): sites come from -SiteMap, -SiteRegex or the switch names." "INFO"
 }
 
 $script:siteRows = @()
@@ -412,13 +525,18 @@ foreach ($cluster in $clusters) {
     #region --- Sites ---
     $switchNames = @($clUplinks | Where-Object { $_.NeighborSwitch } | ForEach-Object { Get-SwitchName $_.NeighborSwitch } | Sort-Object -Unique)
     $switchSite = @{}
+    $switchSrc = @{}
+    $autoSite = if ($NoSiteAutoDetect) { @{} } else { Get-AutoSwitchSite $clUplinks $switchNames }
     foreach ($sn in $switchNames) {
-        $site = Get-MappedSite @($sn)
+        $site = Get-MappedSite @($sn); $src = "site map"
         if (-not $site -and $SiteRegex) {
             $m = [regex]::Match($sn, $SiteRegex)
             if ($m.Success) { $site = if ($m.Groups.Count -gt 1) { $m.Groups[1].Value } else { $m.Value } }
+            $src = "switch name regex"
         }
+        if (-not $site -and $autoSite.ContainsKey($sn)) { $site = $autoSite[$sn]; $src = "switch names, automatic" }
         $switchSite[$sn] = $site
+        $switchSrc[$sn] = $src
     }
     $hostNames = @($clUplinks | ForEach-Object { $_.VMHost } | Sort-Object -Unique)
     $hostSite = @{}
@@ -428,7 +546,11 @@ foreach ($cluster in $clusters) {
         $hu = @($clUplinks | Where-Object { $_.VMHost -eq $hn })
         $site = Get-MappedSite @($hn, $short); $src = "site map"
         if (-not $site) { $site = Get-Majority @($hu | ForEach-Object { $_.VsanFaultDomain }); $src = "vSAN fault domain" }
-        if (-not $site) { $site = Get-Majority @($hu | Where-Object { $_.NeighborSwitch } | ForEach-Object { $switchSite[(Get-SwitchName $_.NeighborSwitch)] }); $src = "switch name" }
+        if (-not $site) {
+            $hsw = @($hu | Where-Object { $_.NeighborSwitch } | ForEach-Object { Get-SwitchName $_.NeighborSwitch })
+            $site = Get-Majority @($hsw | ForEach-Object { $switchSite[$_] })
+            $src = Get-Majority @($hsw | ForEach-Object { $switchSrc[$_] })
+        }
         if (-not $site) { $site = ""; $src = "" }
         $hostSite[$hn] = $site
         if ($src) { $siteSource[$src] = $true }
@@ -439,6 +561,12 @@ foreach ($cluster in $clusters) {
         }
     }
     $siteOrder = @($hostNames | ForEach-Object { $hostSite[$_] } | Select-Object -Unique)
+    # Location name from the switch names, shown next to a site named after a fault domain
+    $siteTag = @{}
+    foreach ($s in $siteOrder) {
+        $tag = Get-Majority @($clUplinks | Where-Object { $hostSite[$_.VMHost] -eq $s -and $_.NeighborSwitch } | ForEach-Object { $autoSite[(Get-SwitchName $_.NeighborSwitch)] })
+        if ($tag -and $tag -ne $s -and $tag -notmatch '^Site \d+$') { $siteTag[$s] = $tag }
+    }
     # A switch is drawn in a site of its hosts: if its own site is not one of them
     # (e.g. hosts placed by vSAN fault domain), use the site of most of its hosts
     foreach ($sn in $switchNames) {
@@ -474,9 +602,31 @@ foreach ($cluster in $clusters) {
         $diagH = $Y0 + $HH + 50
     }
 
+    # Readability rule: up to -MaxHostsPerSite hosts drawn per site. Above that, hosts with the
+    # same network configuration are drawn once, as a "standard node" card with a host count.
+    $drawList = [System.Collections.Generic.List[object]]::new()
+    $variantWarn = @()
+    foreach ($s in $siteOrder) {
+        $sh = @($sortedHosts | Where-Object { $hostSite[$_] -eq $s })
+        if ($MaxHostsPerSite -eq 0 -or $sh.Count -le $MaxHostsPerSite) {
+            foreach ($hn in $sh) { $drawList.Add(@{ Rep = $hn; Members = @($hn) }) }
+            continue
+        }
+        $bySig = [ordered]@{}
+        foreach ($hn in $sh) {
+            $sig = Get-HostSignature @($clUplinks | Where-Object { $_.VMHost -eq $hn }) @($clVmks | Where-Object { $_.VMHost -eq $hn })
+            if (-not $bySig.Contains($sig)) { $bySig[$sig] = [System.Collections.Generic.List[string]]::new() }
+            $bySig[$sig].Add($hn)
+        }
+        foreach ($k in $bySig.Keys) { $drawList.Add(@{ Rep = $bySig[$k][0]; Members = $bySig[$k].ToArray() }) }
+        if ($bySig.Count -gt $MaxHostsPerSite) { $variantWarn += "$(if ($s) { $s } else { 'cluster' }): $($bySig.Count) configurations" }
+    }
+
     $x = 40
     $prevSite = $null
-    foreach ($hn in $sortedHosts) {
+    foreach ($entry in $drawList) {
+        $hn = $entry.Rep
+        $members = @($entry.Members | ForEach-Object { ($_ -split '\.')[0] })
         if ($null -ne $prevSite -and $hostSite[$hn] -ne $prevSite) { if ($mirror) { $x = 40 } else { $x += $SG - $HG } }
         $prevSite = $hostSite[$hn]
         $hy = $rowOf[$hostSite[$hn]].hy
@@ -506,6 +656,8 @@ foreach ($cluster in $clusters) {
                     nb = $(if ($n.NeighborSwitch) { Get-SwitchName $n.NeighborSwitch } else { "" })
                     port = "$($n.NeighborPort)"; src = "$($n.NeighborSource)"; mgmt = "$($n.NeighborMgmtAddress)"
                     plat = "$($n.CdpPlatform)"; nbMtu = "$($n.CdpMtu)"
+                    fill = (Get-SpeedClass $speed ("$($n.LinkUp)" -eq 'True')).Color; usb = ($n.Vmnic -like 'vusb*')
+                    memberPorts = @($entry.Members | Where-Object { $_ -ne $hn } | ForEach-Object { $m = $_; $clUplinks | Where-Object { $_.VMHost -eq $m -and $_.Vmnic -eq $n.Vmnic } | ForEach-Object { "$(($m -split '\.')[0]): $(Get-SwitchName $_.NeighborSwitch) $($_.NeighborPort)" } })
                     x = $gx + $j * $COL + 5; y = $nicY; w = $COL - 10; h = 38; ey = $(if ($flip) { $nicY + 38 } else { $nicY }); cx = $gx + $j * $COL + $COL / 2
                     traffic = [ordered]@{}
                 })
@@ -551,7 +703,10 @@ foreach ($cluster in $clusters) {
         }
         $hw = ($gx - $GG + $PAD) - $x
         $fd = Get-Majority @($hu | ForEach-Object { $_.VsanFaultDomain })
-        $hosts.Add([ordered]@{ name = ($hn -split '\.')[0]; full = $hn; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
+        $hName = if ($members.Count -gt 1) { "Standard node x$($members.Count)" } else { ($hn -split '\.')[0] }
+        $hFull = if ($members.Count -gt 1) { "$($members.Count) hosts with the same network configuration (drawn: $(($hn -split '\.')[0])):`n$($members -join ', ')" } else { $hn }
+        foreach ($g in $groups) { foreach ($n in $g.nics) { $n.card = $(if ($members.Count -gt 1) { "$hName ($($members -join ', '))" } else { $n.host }) } }
+        $hosts.Add([ordered]@{ name = $hName; full = $hFull; count = $members.Count; members = $members; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
         $x += $hw + $HG
     }
     #endregion
@@ -575,16 +730,17 @@ foreach ($cluster in $clusters) {
                 $ports = @($nicsAll | Where-Object { $_.nb -eq $nm } | Sort-Object { $_.cx })
                 $step = $sw / [math]::Max(1, $ports.Count)
                 $pObjs = [System.Collections.Generic.List[object]]::new()
+                # Port label: own port, "+N" when the card stands for N more hosts
                 $k = 0
                 foreach ($p in $ports) {
                     $px = [math]::Round($sx + $step * $k + $step / 2, 1)
                     if ($row.flip) {
                         # Ports on the top edge, label reads downward from the port
                         $p.px = $px; $p.py = $row.sy
-                        $pObjs.Add([ordered]@{ label = (Get-ShortPort $p.port); full = $p.port; x = $px; y = $row.sy; my = $row.sy; ly = $row.sy + 22; la = 'end'; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)" })
+                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $row.sy; my = $row.sy; ly = $row.sy + 22; la = 'end'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     } else {
                         $p.px = $px; $p.py = $row.sy + $SWH
-                        $pObjs.Add([ordered]@{ label = (Get-ShortPort $p.port); full = $p.port; x = $px; y = $row.sy + $SWH; my = $row.sy + $SWH - 14; ly = $row.sy + $SWH - 20; la = 'start'; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)" })
+                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $row.sy + $SWH; my = $row.sy + $SWH - 14; ly = $row.sy + $SWH - 20; la = 'start'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     }
                     $k++
                 }
@@ -598,7 +754,7 @@ foreach ($cluster in $clusters) {
                 $x1 = [math]::Max($x1, $sx - 40); $x0 = [math]::Min($x0, $sx - 40 - $sw)
             }
         }
-        $siteName = if ($s) { "Site $s" } elseif ($siteOrder.Count -eq 1) { "Site (not set)" } else { "No site" }
+        $siteName = if ($s) { "Site $s$(if ($siteTag[$s]) { " ($($siteTag[$s]))" })" } elseif ($siteOrder.Count -eq 1) { "Site (not set)" } else { "No site" }
         if ($mirror -and $row.flip) { $by = 22; $bh = $row.sy + $SWH + 20 - 22 }
         elseif ($mirror)            { $by = $row.sy - 20; $bh = $row.hy + $HH + 40 - $by }
         else                        { $by = 22; $bh = $Y0 + $HH + 6 }
@@ -665,14 +821,15 @@ foreach ($cluster in $clusters) {
     if ($single) { Add-Finding 'warn' "$($single.Count) VDS connected to a single switch" ($single -join '; ') }
     else { Add-Finding 'ok' 'Switch redundancy OK' "Every VDS uplink set reaches at least two neighbor switches ($($switchNames -join ', '))." }
 
-    $down = @($nicsAll | Where-Object { -not $_.up -and $_.swType -ne 'Unused' } | ForEach-Object { "$($_.host) $($_.nic)" })
+    $down = @($nicsAll | Where-Object { -not $_.up -and $_.swType -ne 'Unused' } | ForEach-Object { "$($_.card) $($_.nic)" })
     if ($down) { Add-Finding 'warn' "$($down.Count) vmnic(s) down on a switch" ($down -join ', ') }
 
-    $noNb = @($nicsAll | Where-Object { $_.up -and -not $_.nb -and $_.nic -notlike 'vusb*' } | ForEach-Object { "$($_.host) $($_.nic)" })
+    $noNb = @($nicsAll | Where-Object { $_.up -and -not $_.nb -and $_.nic -notlike 'vusb*' } | ForEach-Object { "$($_.card) $($_.nic)" })
     if ($noNb) { Add-Finding 'warn' "$($noNb.Count) vmnic(s) up without CDP/LLDP neighbor" ("$($noNb -join ', '). Check the discovery protocol (Listen/Both) on the switch and the VDS.") }
 
     $unk = @($hosts | ForEach-Object { $hh = $_; $_.groups | ForEach-Object { $gg = $_; $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { "$($hh.name) $($_.vmk) ($($gg.label))" } } })
-    if ($unk) { Add-Finding 'warn' "$($unk.Count) VMkernel adapter(s) without service" ("$($unk -join ', '). No vSphere service and no NSX stack: leftover or manual adapter to check.") }
+    $unkCount = (@($hosts | ForEach-Object { $hh = $_; $_.groups | ForEach-Object { $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { $hh.count } } }) + 0 | Measure-Object -Sum).Sum
+    if ($unk) { Add-Finding 'warn' "$unkCount VMkernel adapter(s) without service" ("$($unk -join ', '). No vSphere service and no NSX stack: leftover or manual adapter to check.") }
 
     $mtuIssues = @()
     foreach ($h in $hosts) { foreach ($g in $h.groups) {
@@ -696,6 +853,9 @@ foreach ($cluster in $clusters) {
     } }
     if ($mixed) { Add-Finding 'warn' 'Mixed link speeds on a VDS' ($mixed -join '; ') }
 
+    if ($variantWarn) { Add-Finding 'warn' 'More host configurations than -MaxHostsPerSite' ("$($variantWarn -join '; '). Every configuration is drawn, the diagram is wider. Hosts that differ are worth a look.") }
+    $collapsed = @($hosts | Where-Object { $_.count -gt 1 })
+    if ($collapsed) { Add-Finding 'info' 'Standard nodes' ("$(($collapsed | ForEach-Object { "$($_.name): $($_.members -join ', ')" }) -join ' | '). Every host is in the cabling table.") }
     $standby = @($cables | Where-Object { $_.st -eq 's' }).Count
     if ($standby -eq 0) { Add-Finding 'info' 'No standby uplink' 'Every VMkernel port group uses all its uplinks as active (e.g. load-based teaming): no dashed line in the diagram.' }
     if (@($cables | Where-Object { $_.st -eq 'i' -and $_.k -eq 'tep' }).Count -gt 0) {
@@ -709,11 +869,21 @@ foreach ($cluster in $clusters) {
     $legend = [ordered]@{}
     foreach ($k in $Categories.Keys) { if ($used -contains $k) { $legend[$k] = [ordered]@{ c = $Categories[$k].Color; l = $Categories[$k].Label } } }
 
+    $speedLegend = [ordered]@{}
+    foreach ($r in $clUplinks) {
+        $sp = 0; [void][int]::TryParse("$($r.SpeedMb)", [ref]$sp)
+        $sc = Get-SpeedClass $sp ("$($r.LinkUp)" -eq 'True')
+        if (-not $speedLegend.Contains($sc.Key)) { $speedLegend[$sc.Key] = [ordered]@{ c = $sc.Color; l = $sc.Label } }
+    }
+    $cabling = @($clUplinks | Sort-Object VMHost, Vmnic | ForEach-Object {
+        [ordered]@{ h = ($_.VMHost -split '\.')[0]; n = $_.Vmnic; s = $(if ($_.SwitchType -eq 'Unused') { '(unused)' } else { $_.Switch }); u = $_.Uplink
+            sp = (Get-SpeedText $(if ("$($_.LinkUp)" -eq 'True') { [int]"0$($_.SpeedMb)" } else { 0 })); nb = (Get-SwitchName $_.NeighborSwitch); p = $_.NeighborPort; site = $hostSite[$_.VMHost] }
+    })
     $model = [ordered]@{
         title = "Network LLD - $cluster"; cluster = $cluster; source = (Split-Path -Path $prefixPath -Leaf)
         generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion
         W = $diagW; H = $diagH; legend = $legend; sites = $sites.ToArray(); links = $links.ToArray(); dci = $dci.ToArray(); cloud = $cloud; separator = $separator
-        switches = $switches.ToArray(); hosts = $hosts.ToArray(); cables = $cables.ToArray(); findings = $findings.ToArray()
+        switches = $switches.ToArray(); hosts = $hosts.ToArray(); cables = $cables.ToArray(); findings = $findings.ToArray(); speeds = $speedLegend; cabling = $cabling
     }
 
     foreach ($f in $findings) {
@@ -782,11 +952,17 @@ foreach ($cluster in $clusters) {
             foreach ($p in $sw.ports) {
                 if ($sw.flip) { [void](Add-Cell $p.label "$($txt)fontColor=#ffffff;fontSize=10;horizontal=0;align=right;" ($p.x - 8) ($sw.y + 16) 16 ($sw.h - 66) "") }
                 else          { [void](Add-Cell $p.label "$($txt)fontColor=#ffffff;fontSize=10;horizontal=0;align=left;" ($p.x - 8) ($sw.y + 50) 16 ($sw.h - 66) "") }
-                [void](Add-Cell "" "rounded=0;html=1;fillColor=#8fd3ff;strokeColor=#ffffff;" ($p.x - 9) $p.my 18 14 $p.tip)
+                [void](Add-Cell "" "rounded=0;html=1;fillColor=$($p.fill);strokeColor=#ffffff;" ($p.x - 9) $p.my 18 14 $p.tip)
             }
         }
         foreach ($h in $hosts) {
-            $hl = "<b>$(ConvertTo-XmlText $h.name)</b>$(if ($h.fd) { " <font style='font-size:10px'>(fault domain $(ConvertTo-XmlText $h.fd))</font>" })"
+            if ($h.count -gt 1) {
+                # Stacked frames: this card stands for several identical hosts
+                [void](Add-Cell "" "rounded=1;arcSize=2;html=1;fillColor=#ffffff;strokeColor=#9fb6cc;" ($h.x + 12) ($h.y - 12) $h.w $h.h "")
+                [void](Add-Cell "" "rounded=1;arcSize=2;html=1;fillColor=#ffffff;strokeColor=#6f8aa6;" ($h.x + 6) ($h.y - 6) $h.w $h.h "")
+            }
+            $mem = if ($h.count -gt 1) { " <font style='font-size:10px'>$(ConvertTo-XmlText ($h.members -join ', '))</font>" } else { "" }
+            $hl = "<b>$(ConvertTo-XmlText $h.name)</b>$mem$(if ($h.fd) { " <font style='font-size:10px'>(fault domain $(ConvertTo-XmlText $h.fd))</font>" })"
             [void](Add-Cell $hl "rounded=1;arcSize=2;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#0a2540;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=2;fontSize=14;fontColor=#0a2540;" $h.x $h.y $h.w $h.h $h.full)
             foreach ($g in $h.groups) {
                 $gFill = switch ($g.type) { 'VDS' { '#e3eef9' } 'vSS' { '#eef0f2' } default { '#f7f7f7' } }
@@ -795,8 +971,9 @@ foreach ($cluster in $clusters) {
                 [void](Add-Cell $gl "$($txt)fontSize=10;fontStyle=1;fontColor=#33506e;" ($g.x + 6) ($g.ly - 14) ($g.w - 8) 20 "")
                 foreach ($n in $g.nics) {
                     $nl = "<b>$(ConvertTo-XmlText $n.nic)</b><br><font style='font-size:9px'>$(ConvertTo-XmlText $(if ($n.ul) { $n.ul } else { $g.type })) · $(Get-SpeedText $n.spd)</font>"
-                    $nFill = if ($n.up) { '#8fd3ff' } else { '#d0d7de' }
-                    [void](Add-Cell $nl "rounded=1;whiteSpace=wrap;html=1;fillColor=$nFill;strokeColor=#0a2540;fontColor=#0a2540;fontSize=11;" $n.x $n.y $n.w $n.h "$($n.nic) $(if ($n.up) { 'up' } else { 'down' })")
+                    $nStroke = if ($n.up) { '#0a2540' } else { '#ff5c8a;strokeWidth=2' }
+                    if ($n.usb) { $nStroke += ';dashed=1' }
+                    [void](Add-Cell $nl "rounded=1;whiteSpace=wrap;html=1;fillColor=$($n.fill);strokeColor=$nStroke;fontColor=#0a2540;fontSize=11;" $n.x $n.y $n.w $n.h "$($n.nic) $(if ($n.up) { 'up' } else { 'down' })")
                 }
                 foreach ($v in $g.vmks) {
                     $c = $Categories[$v.cats[0]].Color
@@ -820,6 +997,12 @@ foreach ($cluster in $clusters) {
             [void]$cells.Append("<mxCell id=`"c$($script:cellId)`" style=`"endArrow=none;html=1;strokeWidth=3;strokeColor=$($legend[$k].c);`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$lx`" y=`"$($ly + 10)`" as=`"sourcePoint`"/><mxPoint x=`"$($lx + 30)`" y=`"$($ly + 10)`" as=`"targetPoint`"/></mxGeometry></mxCell>")
             [void](Add-Cell $legend[$k].l "$($txt)fontSize=11;" ($lx + 36) $ly 120 20 "")
             $lx += 165
+        }
+        $lx = 40; $ly += 28
+        foreach ($sk in $speedLegend.Keys) {
+            [void](Add-Cell "" "rounded=1;html=1;fillColor=$($speedLegend[$sk].c);strokeColor=#0a2540;" $lx ($ly + 3) 26 14 "")
+            [void](Add-Cell "vmnic $($speedLegend[$sk].l)" "$($txt)fontSize=11;" ($lx + 32) $ly 110 20 "")
+            $lx += 150
         }
         $lx = 40; $ly += 28
         [void](Add-Cell "Solid = active uplink · Dashed = standby · Dotted = inferred (NSX TEP, Standard vSwitch) · Line width = link speed · Dot under a vmnic = uplink used by the VMkernel adapter" "$($txt)fontSize=11;fontColor=#33506e;" $lx $ly 1100 20 "")

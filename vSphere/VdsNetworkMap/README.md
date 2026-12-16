@@ -120,7 +120,9 @@ Draws the network low-level design of each cluster from the CSV files above: ESX
 | Cable style | Solid = active uplink, dashed = standby uplink, dotted = inferred (NSX TEP and Standard vSwitch: no teaming in the reports) |
 | Cable width | Link speed (100M to 100G) |
 | VMkernel row | Adapter, service, IP, VLAN, MTU; one dot under each vmnic it uses (filled = active, ring = standby, dotted ring = inferred) |
-| Sites | Colored bands. Site of a host: `-SiteMap`, then vSAN fault domain (`VsanFaultDomain` column), then `-SiteRegex` on its switches. Two sites (stretched cluster): the second site is drawn below the first one, mirrored, switches face to face on each side of a separator line, joined through an inter-site cloud (DCI / WAN, drawn as a reminder only: vCenter does not see it). Three sites or more: side by side, joined by a dotted link |
+| Interfaces | vmnic and switch port color = link speed (1G, 10G, 25G, 40/50G, 100G); red border = link down; dashed border = USB NIC (BMC) |
+| Large clusters | Above `-MaxHostsPerSite` hosts in a site (default 4), hosts with the same network configuration are drawn once as a stacked **Standard node xN** card; switch port labels show `+N`. Every host and port stays in the **cabling table** of the HTML page |
+| Sites | Colored bands. Site of a host: `-SiteMap`, then vSAN fault domain (`VsanFaultDomain` column), then `-SiteRegex` on its switches, then **automatic detection**: hosts and switches cabled together form a site, named after the switch name token that differs between sites (`SW-NLDW6_1_05_A` / `SW-NLDW7_1_05_A` -> NLDW6 / NLDW7). With a fault domain, the detected name is shown next to it. Two sites (stretched cluster): the second site is drawn below the first one, mirrored, switches face to face on each side of a separator line, joined through an inter-site cloud (DCI / WAN, drawn as a reminder only: vCenter does not see it). Three sites or more: side by side, joined by a dotted link |
 | Checks | Switch redundancy per VDS, vmnic down, link up without CDP/LLDP neighbor, VMkernel adapter without service, MTU (VMkernel > VDS, VDS > physical port), mixed link speeds on a VDS. Shown in the console and in the HTML page |
 
 ### Usage
@@ -131,6 +133,9 @@ Draws the network low-level design of each cluster from the CSV files above: ESX
 
 # One cluster, site taken from the switch name (SW-NLDW6_1_05_A -> NLDW6)
 .\New-VdsLldDiagram.ps1 -InputPath C:\Reports\VdsNetworkMap-20261216-091821-Uplinks.csv -ClusterName "wld01-cl01" -SiteRegex '^SW-([^_]+)_'
+
+# Every host drawn, even on a large cluster
+.\New-VdsLldDiagram.ps1 -InputPath C:\Reports -MaxHostsPerSite 0
 
 # Sites from a mapping file, HTML only
 .\New-VdsLldDiagram.ps1 -InputPath C:\Reports -SiteMap .\sites.csv -Format Html
@@ -157,6 +162,8 @@ esx0[1-4]*;Paris
 | `-ClusterName` | all clusters | Clusters to draw (wildcards accepted) |
 | `-SiteMap` | none | CSV file with `Name` and `Site` columns |
 | `-SiteRegex` | none | Regex on the neighbor switch name; the first capture group is the site |
+| `-NoSiteAutoDetect` | off | Do not detect sites from the cabling and switch names |
+| `-MaxHostsPerSite` | `4` | Hosts drawn per site before identical hosts become standard nodes; `0` = draw every host |
 | `-Format` | `Html`, `DrawIo` | Output formats |
 | `-OutputFolder` | folder of the input files | Output folder, created if missing |
 | `-FilePrefix` | prefix of the input files | Output file name prefix |
@@ -168,18 +175,21 @@ Per cluster:
 - `<prefix>-<cluster>-LLD.html`: self-contained page (no internet needed). Click a traffic type to isolate its path, hover any element for its details (IP, port group, active / standby uplinks, switch port...). Checks are listed under the diagram.
 - `<prefix>-<cluster>-LLD.drawio`: editable diagram for draw.io / diagrams.net (desktop or web). Export to PNG, SVG, PDF or Visio from there.
 
+**Visio:** open the `.drawio` file in draw.io, then *File > Export as > VSDX*. The shapes stay editable in Visio (boxes, text and lines; the cloud may be converted to a plain shape).
+
 ### Limits
 
 - **NSX TEP teaming** is defined in the NSX uplink profile, not in vCenter: TEP paths are drawn as inferred on every uplink of the VDS.
 - **Standard vSwitch teaming** is not in the reports: vSS paths are drawn as inferred.
 - **Inter-site links** (DCI, ISL) are not discovered: the link drawn between sites only marks where they are.
-- The layout puts every host of a cluster on one row: large clusters give a wide diagram (scroll in the HTML page, zoom in draw.io).
+- **Automatic site detection** sees each separate group of cabled switches as a site. Several racks on separate leaf pairs in one site would show as several sites: use `-SiteMap`, `-SiteRegex` or `-NoSiteAutoDetect`.
+- The layout puts every drawn host of a site on one row: large clusters give a wide diagram (scroll in the HTML page, zoom in draw.io).
 
 ### Changelog (New-VdsLldDiagram.ps1)
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex), two-site mirrored layout with inter-site cloud, checks |
+| 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, cabling table, checks |
 
 ## Changelog
 
