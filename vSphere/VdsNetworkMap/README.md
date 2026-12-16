@@ -167,7 +167,7 @@ $cred = Get-Credential administrator@vsphere.local
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.0.1 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -250,6 +250,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.1 | 2026-12-16 | Fix: error `op_Multiply` (or a wrong layout) on the second cluster when the input holds several clusters, e.g. a workload domain vCenter |
 | 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, physical card badges and card redundancy check, cabling table, checks |
 
 ## Changelog
