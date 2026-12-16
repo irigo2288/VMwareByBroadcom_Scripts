@@ -108,11 +108,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.1.1
     Changelog:
+      1.1.1 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright in the index footer.
       1.1.0 (2026-12-16) - Network overview: global view and one view per workload domain
-                           (New-VcfNetworkOverview.ps1), domains.csv, links in index.html,
-                           signature and copyright in the index footer.
+                           (New-VcfNetworkOverview.ps1), domains.csv, links in index.html.
       1.0.0 (2026-12-16) - First version: SDDC Manager domains / vCenters (or -VCenterServer
                            without SDDC Manager), collection with Get-VdsNetworkMap.ps1 per
                            vCenter, LLD per cluster with New-VdsLldDiagram.ps1, index page.
@@ -169,7 +169,7 @@ param(
     [switch]$SkipCertificateCheck
 )
 
-$ScriptVersion = "1.1.0"
+$ScriptVersion = "1.1.1"
 
 #region --- Helper Functions ---
 

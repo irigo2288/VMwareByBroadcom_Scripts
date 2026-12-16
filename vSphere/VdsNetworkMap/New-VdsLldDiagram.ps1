@@ -120,8 +120,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.2
+    Version : 1.1.0
     Changelog:
+      1.1.0 (2026-12-16) - Vendor: server vendor and model on each host (pill in the vendor color,
+                           HostVendor / HostModel columns of Get-VdsNetworkMap 1.2.0+), switch
+                           vendor from CDP / LLDP (switch drawn in the vendor color).
       1.0.2 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright on the diagram
                            (HTML and draw.io) and in the page footer.
       1.0.1 (2026-12-16) - Fix: error "op_Multiply" (or wrong layout) on the second cluster when
@@ -175,7 +178,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.2"
+$ScriptVersion = "1.1.0"
 
 #region --- Helper Functions ---
 
@@ -360,6 +363,62 @@ function Write-Utf8File {
 
 #endregion
 
+#region --- Vendors ---
+
+# Vendor of a server (HostVendor / HostModel columns) or of a switch (CDP platform and software,
+# LLDP system description). Colors are approximate brand colors: edit this table to adjust a
+# color or to add a vendor. The first match wins.
+$VendorTable = @(
+    @{ Name = 'Dell';       Color = '#0076CE'; Server = 'dell';                   Switch = 'dell|os10|force10|powerswitch' }
+    @{ Name = 'Aruba';      Color = '#FF8300'; Server = '';                       Switch = 'aruba' }
+    @{ Name = 'HPE';        Color = '#01A982'; Server = 'hpe|hewlett';            Switch = 'hewlett|hpe|comware|flexfabric' }
+    @{ Name = 'Lenovo';     Color = '#E2231A'; Server = 'lenovo';                 Switch = 'lenovo|cnos' }
+    @{ Name = 'Cisco';      Color = '#049FD9'; Server = 'cisco';                  Switch = 'cisco|nx-os|ios-xe|^n\dk-|^ws-c|^c9\d{3}' }
+    @{ Name = 'Arista';     Color = '#1F3A68'; Server = '';                       Switch = 'arista|\beos\b|^dcs-' }
+    @{ Name = 'Juniper';    Color = '#84B135'; Server = '';                       Switch = 'juniper|junos|^qfx|^ex\d{4}' }
+    @{ Name = 'NVIDIA';     Color = '#76B900'; Server = 'nvidia';                 Switch = 'nvidia|mellanox|cumulus|onyx|^m?sn\d{4}' }
+    @{ Name = 'Huawei';     Color = '#C7000B'; Server = 'huawei|xfusion';         Switch = 'huawei|\bvrp\b|^ce\d{4}' }
+    @{ Name = 'Extreme';    Color = '#6E2C91'; Server = '';                       Switch = 'extreme|\bexos\b|\bvoss\b' }
+    @{ Name = 'Supermicro'; Color = '#1D4F91'; Server = 'supermicro|super micro'; Switch = 'supermicro' }
+    @{ Name = 'Fujitsu';    Color = '#E60012'; Server = 'fujitsu';                Switch = '' }
+    @{ Name = 'Inspur';     Color = '#0068B7'; Server = 'inspur';                 Switch = '' }
+    @{ Name = 'Intel';      Color = '#0071C5'; Server = 'intel';                  Switch = '' }
+    @{ Name = 'VMware';     Color = '#0091DA'; Server = 'vmware';                 Switch = 'vmware' }
+    @{ Name = 'SONiC';      Color = '#3B5998'; Server = '';                       Switch = 'sonic' }
+)
+
+# Dark text on a light color, white text on a dark one
+function Get-TextColor {
+    param([string]$Hex)
+    $h = $Hex.TrimStart('#')
+    $r = [Convert]::ToInt32($h.Substring(0, 2), 16); $g = [Convert]::ToInt32($h.Substring(2, 2), 16); $b = [Convert]::ToInt32($h.Substring(4, 2), 16)
+    if ((0.299 * $r + 0.587 * $g + 0.114 * $b) / 255 -gt 0.6) { return '#0a2540' }
+    return '#ffffff'
+}
+
+# Switch model from an LLDP system description:
+# "Arista Networks EOS version 4.30.1F running on an Arista DCS-7050SX3-48YC8" -> DCS-7050SX3-48YC8
+function Get-SwitchModel {
+    param([string]$Description)
+    if (-not $Description) { return "" }
+    $m = [regex]::Match($Description, '(?i)running on (an? )?(.+)$')
+    $t = if ($m.Success) { $m.Groups[2].Value } else { ($Description -split ',')[0] }
+    foreach ($v in $VendorTable) { $t = $t -replace "(?i)\b$($v.Name)\b( Networks| Inc\.?)?", '' }
+    return $t.Trim()
+}
+
+function Get-Vendor {
+    param([string]$Text, [ValidateSet('Server', 'Switch')][string]$Kind)
+    if (-not "$Text".Trim()) { return $null }
+    foreach ($v in $VendorTable) {
+        $pattern = $v[$Kind]
+        if ($pattern -and $Text -match "(?i)$pattern") { return [ordered]@{ n = $v.Name; c = $v.Color; tc = (Get-TextColor $v.Color) } }
+    }
+    return $null
+}
+
+#endregion
+
 #region --- Traffic categories ---
 
 # Badge colors of the physical cards (C1, C2...)
@@ -446,11 +505,12 @@ arr(M.links).forEach(l=>{const mx=(l.x1+l.x2)/2;o.push(`<line x1="${l.x1}" y1="$
 arr(M.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
  o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
 arr(M.switches).forEach(s=>{
- o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="#0a2540" stroke="#0a2540"/><text x="${s.x+14}" y="${s.ty}" fill="#fff" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="#9cb3c9" font-size="12">${esc(s.info)}</text>`);
- arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="#e8f2fb" font-size="11.5">${esc(p.label)}</text></g>`));
+ o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="${esc(s.fill||'#0a2540')}" stroke="${esc(s.fill||'#0a2540')}"/><text x="${s.x+14}" y="${s.ty}" fill="${esc(s.tc||'#fff')}" font-size="15" font-weight="700">${esc(s.name)}</text><text x="${s.x+14}" y="${s.ty+18}" fill="${s.tc==='#0a2540'?'#33506e':'#dbe9f6'}" font-size="12">${esc(s.info)}</text>`);
+ arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="${s.tc==='#0a2540'?'#0a2540':'#e8f2fb'}" font-size="11.5">${esc(p.label)}</text></g>`));
 });
 arr(M.hosts).forEach(h=>{
  o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/>${h.count>1?`<rect x="${h.x+6}" y="${h.y-6}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".35"/><rect x="${h.x+12}" y="${h.y-12}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".2"/>`:''}<text x="${h.x+14}" y="${h.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(h.name)}${h.count>1?` <tspan fill="#4b6178" font-size="12" font-weight="400">${esc(arr(h.members).length>2?arr(h.members)[0]+' … '+arr(h.members).slice(-1):arr(h.members).join(', '))}</tspan>`:''}${arr(h.cards).length?` <tspan fill="#4b6178" font-size="11" font-weight="400">${arr(h.cards).map(c=>esc(c.id)+' '+esc(String(c.key).replace(/^0000:/,''))+' '+esc(c.driver)).join(' · ')}</tspan>`:''}${h.fd?` <tspan fill="#4b6178" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
+ if(h.vendor){const t=h.vendor.n+(h.model?' · '+h.model:''),pw=16+t.length*6.6,px=h.x+h.w-pw-16;o.push(`<g><title>${esc(h.full)}</title><rect x="${px}" y="${h.y-11}" width="${pw}" height="22" rx="11" fill="${esc(h.vendor.c)}" stroke="#ffffff" stroke-width="1.5"/><text x="${px+pw/2}" y="${h.y+4}" text-anchor="middle" fill="${esc(h.vendor.tc)}" font-size="11.5" font-weight="700">${esc(t)}</text></g>`)}
  arr(h.groups).forEach(g=>{
   o.push(`<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="6" fill="${g.type==='VDS'?'#e3eef9':'#eef0f2'}" stroke="#9fb6cc"/><text x="${g.x+8}" y="${g.ly}" fill="#33506e" font-size="11.5" font-weight="600">${esc(g.label)}${g.type==='VDS'?' · VDS · MTU '+esc(g.mtu):''}</text>`);
   arr(g.nics).forEach(n=>o.push(`<g><title>${esc(n.nic)} · ${esc(n.ul||g.type)} · ${sp(n.spd)} · ${n.up?'up':'down'}${n.pci?'\nCard '+esc(n.cardId)+' · PCI '+esc(n.pci)+' · '+esc(n.driver):''}${n.nb?'\n'+esc(n.nb)+' '+esc(n.port):'\nno CDP/LLDP neighbor'}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="5" fill="${esc(n.fill)}" stroke="${n.up?'#0a2540':'#ff5c8a'}" stroke-width="${n.up?1:2}" ${n.usb?'stroke-dasharray="4 3"':''}/><text x="${n.cx}" y="${n.y+16}" text-anchor="middle" fill="#0a2540" font-size="13" font-weight="700">${esc(n.nic)}</text><text x="${n.cx}" y="${n.y+31}" text-anchor="middle" fill="#0a2540" font-size="11">${n.usb?'USB · ':''}${esc(n.ul||g.type)} · ${n.up?sp(n.spd):'DOWN'}</text>${n.cardId?`<rect x="${n.x+n.w-22}" y="${n.y-7}" width="24" height="15" rx="7" fill="${cardCol(n.cardId)}"/><text x="${n.x+n.w-10}" y="${n.y+4}" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">${esc(n.cardId)}</text>`:''}</g>${n.up&&!n.nb&&g.type!=='vSS'?`<text x="${n.cx}" y="${n.ey===n.y?n.y-8:n.ey+16}" text-anchor="middle" fill="#ff5c8a" font-size="11">no neighbor</text>`:''}`));
@@ -688,7 +748,7 @@ foreach ($cluster in $clusters) {
                     up = ("$($n.LinkUp)" -eq 'True'); sw = $sw.Name; swType = $sw.Type; mtu = "$($n.SwitchMtu)"
                     nb = $(if ($n.NeighborSwitch) { Get-SwitchName $n.NeighborSwitch } else { "" })
                     port = "$($n.NeighborPort)"; src = "$($n.NeighborSource)"; mgmt = "$($n.NeighborMgmtAddress)"
-                    plat = "$($n.CdpPlatform)"; nbMtu = "$($n.CdpMtu)"
+                    plat = "$($n.CdpPlatform)"; nbMtu = "$($n.CdpMtu)"; swDesc = "$($n.CdpSoftwareVersion) $($n.LldpSystemDescription)"
                     fill = (Get-SpeedClass $speed ("$($n.LinkUp)" -eq 'True')).Color; usb = ($n.Vmnic -like 'vusb*')
                     pci = "$($n.PciSlot)"; driver = "$($n.Driver)"; cardId = $(if ($n.PciSlot) { "C$([array]::IndexOf($cardKeys, (Get-CardKey $n.PciSlot)) + 1)" } else { "" })
                     memberPorts = @($entry.Members | Where-Object { $_ -ne $hn } | ForEach-Object { $m = $_; $clUplinks | Where-Object { $_.VMHost -eq $m -and $_.Vmnic -eq $n.Vmnic } | ForEach-Object { "$(($m -split '\.')[0]): $(Get-SwitchName $_.NeighborSwitch) $($_.NeighborPort)" } })
@@ -740,7 +800,11 @@ foreach ($cluster in $clusters) {
         $hName = if ($members.Count -gt 1) { "Standard node x$($members.Count)" } else { ($hn -split '\.')[0] }
         $hFull = if ($members.Count -gt 1) { "$($members.Count) hosts with the same network configuration (drawn: $(($hn -split '\.')[0])):`n$($members -join ', ')" } else { $hn }
         foreach ($g in $groups) { foreach ($n in $g.nics) { $n.card = $(if ($members.Count -gt 1) { "$hName ($($members -join ', '))" } else { $n.host }) } }
-        $hosts.Add([ordered]@{ name = $hName; full = $hFull; count = $members.Count; members = $members; cards = $cards; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
+        $hw0 = $hu | Select-Object -First 1
+        $hVendor = Get-Vendor "$($hw0.HostVendor) $($hw0.HostModel)" 'Server'
+        $hwText = (@("$($hw0.HostVendor)".Trim(), "$($hw0.HostModel)".Trim(), $(if ($hw0.EsxiVersion) { "ESXi $($hw0.EsxiVersion)" })) | Where-Object { $_ }) -join ' · '
+        if ($hwText) { $hFull += "`n$hwText" }
+        $hosts.Add([ordered]@{ vendor = $hVendor; model = ("$($hw0.HostModel)".Trim() -replace '^ProLiant\s+', ''); name = $hName; full = $hFull; count = $members.Count; members = $members; cards = $cards; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
         $x += $hw + $HG
     }
     #endregion
@@ -761,6 +825,8 @@ foreach ($cluster in $clusters) {
             $sx = $x0 + ($span - $tot) / 2
             foreach ($nm in $names) {
                 $ex = $nicsAll | Where-Object { $_.nb -eq $nm } | Select-Object -First 1
+                $swVendor = Get-Vendor "$($ex.plat) $($ex.swDesc)" 'Switch'
+                $swModel = if ($ex.plat) { $ex.plat } else { Get-SwitchModel ("$($ex.swDesc)".Trim()) }
                 $ports = @($nicsAll | Where-Object { $_.nb -eq $nm } | Sort-Object { $_.cx })
                 $step = $sw / [math]::Max(1, $ports.Count)
                 $pObjs = [System.Collections.Generic.List[object]]::new()
@@ -781,7 +847,8 @@ foreach ($cluster in $clusters) {
                 $switches.Add([ordered]@{
                     name = $nm; site = $s; x = [math]::Round($sx, 1); y = $siteRow.sy; w = [math]::Round($sw, 1); h = $SWH; flip = $siteRow.flip
                     ty = $(if ($siteRow.flip) { $siteRow.sy + $SWH - 30 } else { $siteRow.sy + 24 })
-                    info = ((@($ex.plat, $ex.mgmt, $(if ($ex.nbMtu) { "MTU $($ex.nbMtu)" }), $ex.src) | Where-Object { $_ }) -join ' · ')
+                    info = ((@($(if ($swVendor) { $swVendor.n }), $swModel, $ex.mgmt, $(if ($ex.nbMtu) { "MTU $($ex.nbMtu)" }), $ex.src) | Where-Object { $_ }) -join ' · ')
+                    fill = $(if ($swVendor) { $swVendor.c } else { '#0a2540' }); tc = $(if ($swVendor) { $swVendor.tc } else { '#ffffff' })
                     ports = $pObjs.ToArray()
                 })
                 $sx += $sw + 40
@@ -999,7 +1066,7 @@ foreach ($cluster in $clusters) {
         foreach ($sw in $switches) {
             $lbl = "<b>$(ConvertTo-XmlText $sw.name)</b><br><font style='font-size:10px'>$(ConvertTo-XmlText $sw.info)</font>"
             $va = if ($sw.flip) { 'bottom;spacingBottom=4' } else { 'top;spacingTop=4' }
-            [void](Add-Cell $lbl "rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#0a2540;strokeColor=#0a2540;fontColor=#ffffff;verticalAlign=$va;align=left;spacingLeft=10;fontSize=13;" $sw.x $sw.y $sw.w $sw.h "")
+            [void](Add-Cell $lbl "rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=$($sw.fill);strokeColor=$($sw.fill);fontColor=$($sw.tc);verticalAlign=$va;align=left;spacingLeft=10;fontSize=13;" $sw.x $sw.y $sw.w $sw.h "")
             foreach ($p in $sw.ports) {
                 if ($sw.flip) { [void](Add-Cell $p.label "$($txt)fontColor=#ffffff;fontSize=10;horizontal=0;align=right;" ($p.x - 8) ($sw.y + 16) 16 ($sw.h - 66) "") }
                 else          { [void](Add-Cell $p.label "$($txt)fontColor=#ffffff;fontSize=10;horizontal=0;align=left;" ($p.x - 8) ($sw.y + 50) 16 ($sw.h - 66) "") }
@@ -1016,6 +1083,10 @@ foreach ($cluster in $clusters) {
             $cardTxt = if (@($h.cards).Count) { " <font style='font-size:10px'>$(ConvertTo-XmlText ((@($h.cards) | ForEach-Object { "$($_.id) $($_.key) $($_.driver)" }) -join ' · '))</font>" } else { "" }
             $hl = "<b>$(ConvertTo-XmlText $h.name)</b>$mem$cardTxt$(if ($h.fd) { " <font style='font-size:10px'>(fault domain $(ConvertTo-XmlText $h.fd))</font>" })"
             [void](Add-Cell $hl "rounded=1;arcSize=2;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#0a2540;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=2;fontSize=14;fontColor=#0a2540;" $h.x $h.y $h.w $h.h $h.full)
+            if ($h.vendor) {
+                $vt = "$($h.vendor.n)$(if ($h.model) { " · $($h.model)" })"; $vw = 16 + $vt.Length * 6.6
+                [void](Add-Cell "<b>$(ConvertTo-XmlText $vt)</b>" "rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=$($h.vendor.c);strokeColor=#ffffff;strokeWidth=1.5;fontColor=$($h.vendor.tc);fontSize=11;" ($h.x + $h.w - $vw - 16) ($h.y - 11) $vw 22 $h.full)
+            }
             foreach ($g in $h.groups) {
                 $gFill = switch ($g.type) { 'VDS' { '#e3eef9' } 'vSS' { '#eef0f2' } default { '#f7f7f7' } }
                 [void](Add-Cell "" "rounded=1;arcSize=3;html=1;fillColor=$gFill;strokeColor=#9fb6cc;" $g.x $g.y $g.w $g.h "")
@@ -1038,7 +1109,7 @@ foreach ($cluster in $clusters) {
                     [void](Add-Cell $vl "rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=$stroke;align=left;verticalAlign=top;spacingLeft=10;fontSize=11;fontColor=#0a2540;" $v.x $v.y $v.w $v.h $v.tip)
                     [void](Add-Cell "" "rounded=0;html=1;fillColor=$c;strokeColor=none;" $v.x $v.y 5 $v.h "")
                     foreach ($d in $v.dots) {
-                        $ds = switch ($d.st) { 'a' { "ellipse;html=1;fillColor=$c;strokeColor=$c;" } 's' { "ellipse;html=1;fillColor=#ffffff;strokeColor=$c;strokeWidth=2;" } default { "ellipse;html=1;fillColor=#ffffff;strokeColor=$c;dashed=1;dashPattern=1 1;" } }
+                        $ds = switch ($d.st) { 'a' { "shape=ellipse;perimeter=ellipsePerimeter;html=1;fillColor=$c;strokeColor=$c;" } 's' { "shape=ellipse;perimeter=ellipsePerimeter;html=1;fillColor=#ffffff;strokeColor=$c;strokeWidth=2;" } default { "shape=ellipse;perimeter=ellipsePerimeter;html=1;fillColor=#ffffff;strokeColor=$c;dashed=1;dashPattern=1 1;" } }
                         [void](Add-Cell "" $ds ($d.x - 4.5) ($d.y - 4.5) 9 9 "")
                     }
                 }

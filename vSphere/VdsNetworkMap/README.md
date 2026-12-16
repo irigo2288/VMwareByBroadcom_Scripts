@@ -3,7 +3,7 @@
 Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog))
+- **Version:** 1.2.0 (see [Changelog](#changelog))
 - **Companion script:** [New-VdsLldDiagram.ps1](#network-lld-diagram-new-vdsllddiagramps1) draws the network LLD of a cluster (HTML + draw.io) from these CSV files
 - **Targets:** VCF 5.2 (vCenter / ESXi 8.0 U3) and VCF 9.x (vCenter / ESXi 9.x)
 - **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 and 1.0.2 fix the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
@@ -74,7 +74,7 @@ Connect-VIServer vcenter.example.local
 
 | Columns | Content |
 |---|---|
-| `Cluster`, `VMHost`, `VsanFaultDomain` (1.1.0+, empty when no fault domain), `Vmnic`, `Mac`, `LinkUp`, `SpeedMb`, `FullDuplex`, `Driver`, `PciSlot` | Physical NIC |
+| `Cluster`, `VMHost`, `VsanFaultDomain` (1.1.0+, empty when no fault domain), `HostVendor`, `HostModel`, `EsxiVersion` (1.2.0+, server hardware and ESXi version / build), `Vmnic`, `Mac`, `LinkUp`, `SpeedMb`, `FullDuplex`, `Driver`, `PciSlot` | Physical NIC |
 | `SwitchType` (`VDS`, `vSS`, `Unused`), `Switch`, `SwitchVersion`, `SwitchMtu`, `Uplink`, `DiscoveryConfig` | Virtual switch side. `DiscoveryConfig` is `protocol/operation`, e.g. `lldp/both` |
 | `NeighborSource`, `NeighborSwitch`, `NeighborPort`, `NeighborMgmtAddress` | Short view: CDP when present, otherwise LLDP |
 | `CdpDeviceId`, `CdpPortId`, `CdpPlatform`, `CdpSoftwareVersion`, `CdpMgmtAddress`, `CdpNativeVlan`, `CdpMtu`, `CdpSystemName`, `CdpLocation` | Full CDP data |
@@ -109,7 +109,7 @@ To check in a lab before relying on the report:
 Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.1.1 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
 - **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
@@ -162,7 +162,8 @@ $cred = Get-Credential administrator@vsphere.local
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html`, signature and copyright in the index footer |
+| 1.1.1 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright in the index footer |
+| 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
 | 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
 
 ## Network overview (New-VcfNetworkOverview.ps1)
@@ -173,7 +174,7 @@ Draws the high-level view that the per-cluster LLD does not give: every workload
 - **Domain**: one page per workload domain, with only its clusters and switches.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog-new-vcfnetworkoverviewps1))
+- **Version:** 1.1.0 (see [Changelog](#changelog-new-vcfnetworkoverviewps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on the CSV files)
 - **Input:** the output folder of Get-VcfNetworkMap.ps1 (one subfolder per domain + `domains.csv` with type and vCenter), or any folder of Get-VdsNetworkMap.ps1 reports (one subfolder, or one file prefix, per domain)
 
@@ -181,12 +182,14 @@ Draws the high-level view that the per-cluster LLD does not give: every workload
 
 | Element | How |
 |---|---|
-| Switches | CDP / LLDP neighbors drawn as 1U switches, used ports lit in the link speed color, grouped in site bands. With two sites, the first site is above the domains and the second one below, so a stretched cluster links up and down |
+| Switches | CDP / LLDP neighbors drawn as 1U switches in the vendor color, with vendor and model, used ports lit in the link speed color, grouped in site bands. With two sites, the first site is above the domains and the second one below, so a stretched cluster links up and down |
 | Domains | One frame per workload domain with a MGMT / VI badge (vCenter in the tooltip) when `domains.csv` is there |
-| Clusters | One card per cluster: one ESXi server icon per site, stacked with a "×N" badge for N hosts, its vmnic ports colored by speed; one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...) with VLAN, subnet and MTU in the tooltip; a red badge with the number of warnings. A click opens the cluster LLD when the file is found |
+| Clusters | One card per cluster: one ESXi server icon per site, in the server vendor color with vendor and model, stacked with a "×N" badge for N hosts, its vmnic ports colored by speed; one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...) with VLAN, subnet and MTU in the tooltip; a red badge with the number of warnings. A click opens the cluster LLD when the file is found |
 | Links | One line per cluster and switch, labeled with the number of vmnics and their speed ("16 × 25G", "1 down" in red). Color = speed, width = speed and number of links |
 | Checks | VDS cabled to one switch only, same VLAN with two subnets on one switch, MTU differences for one service between clusters, switches shared by domains, VMkernel adapters without service, vmnics without neighbor |
 | Tables | VMkernel networks (domain, cluster, service, VDS, port group, VLAN, subnet, MTU, hosts) and switches (site, platform, management address, ports, domains, clusters) |
+
+Vendors: server vendor and model from the `HostVendor` / `HostModel` columns (Get-VdsNetworkMap 1.2.0+; older reports draw a plain ESXi icon), switch vendor and model from CDP (platform, software version) or LLDP (system description). Known vendors: Dell, HPE, Aruba, Lenovo, Cisco, Arista, Juniper, NVIDIA / Mellanox, Huawei, Extreme, Supermicro, Fujitsu, Inspur, Intel, VMware (nested ESXi), SONiC. The colors are approximate brand colors, set in the `$VendorTable` of the script (same table in New-VdsLldDiagram.ps1).
 
 Sites: `-SiteMap`, then `-SiteRegex`, then the switch names (switches cabled together form a group, the site is the first switch name token shared within each group: `SW-NLDW6_1_05_A` and `SW-NLDW6_1_07_A` -> NLDW6). A host takes the site of most of its switches, then its vSAN fault domain.
 
@@ -222,14 +225,15 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks, signature "Made by valentin@vcollin.com" and copyright on the diagrams |
+| 1.1.0 | 2026-12-16 | Vendor: server icons and switches in the vendor color with vendor and model, vendor legend, ESXi hardware table. Signature "Made by valentin@vcollin.com" and copyright on the diagrams |
+| 1.0.0 | 2026-12-16 | First version: global and per domain network overview (HTML + draw.io): domains, clusters, switches per site, aggregated links, VMkernel networks, cross-domain checks |
 
 ## Network LLD diagram (New-VdsLldDiagram.ps1)
 
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.2 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.1.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -312,6 +316,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.1.0 | 2026-12-16 | Vendor: server vendor and model on each host (pill in the vendor color, needs Get-VdsNetworkMap 1.2.0+), switch vendor from CDP / LLDP (switch drawn in the vendor color) |
 | 1.0.2 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright on the diagram (HTML and draw.io) and in the page footer |
 | 1.0.1 | 2026-12-16 | Fix: error `op_Multiply` (or a wrong layout) on the second cluster when the input holds several clusters, e.g. a workload domain vCenter |
 | 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, physical card badges and card redundancy check, cabling table, checks |
@@ -320,6 +325,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-16 | New `HostVendor`, `HostModel` and `EsxiVersion` columns in the Uplinks report, used by the diagrams to show the server vendor |
 | 1.1.0 | 2026-12-16 | New `VsanFaultDomain` column in the Uplinks report (vSAN fault domain of the host), used by New-VdsLldDiagram.ps1 to place hosts per site |
 | 1.0.2 | 2026-12-15 | Fix: `Index operation failed` for VMkernel adapters on a distributed port without port group (NSX TEP `vmk10` / `vmk11`); `PortGroup` then shows `(port <key>, no port group)` |
 | 1.0.1 | 2026-12-15 | Fix: reading the VDS failed (property path into a VDS subtype), which caused an error and left the PortGroups report empty and the VDS version / discovery columns blank. Fix: `Cluster` column showed `System.String[]`. Empty reports are no longer written |
