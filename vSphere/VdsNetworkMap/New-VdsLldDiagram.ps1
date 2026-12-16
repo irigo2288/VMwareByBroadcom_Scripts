@@ -36,10 +36,13 @@
          once, as a "Standard node xN" card. Switch port labels then show "+N". Every host and
          port stays listed in the cabling table of the HTML page.
       6. Shows interface types: vmnic and switch port color = link speed (1G, 10G, 25G, 40/50G,
-         100G), red border = link down, dashed border = USB NIC (BMC).
+         100G), red border = link down, dashed border = USB NIC (BMC). A badge C1, C2... on each
+         vmnic gives its physical card, found from the PCI address (PciSlot column): ports of
+         one card share domain:bus:device and differ by function (0000:1a:00.0 / .1 / .2...).
       7. Runs a few checks: switch redundancy per VDS, link down, link up without neighbor,
          VMkernel adapter without service, MTU (VMkernel vs switch vs physical port), mixed
-         link speeds on one VDS.
+         link speeds on one VDS, VDS with every uplink on one physical card (a card failure
+         takes all of them down).
 
     Output files, per cluster, in -OutputFolder:
       <prefix>-<cluster>-LLD.html    self-contained page: diagram, filter per traffic,
@@ -119,7 +122,8 @@
                            reports, traffic colors, link speed, active / standby / inferred paths,
                            sites (mapping file, vSAN fault domain, switch name regex, automatic
                            detection), two-site mirrored layout with inter-site cloud, standard
-                           nodes above -MaxHostsPerSite, interface colors by speed, cabling table,
+                           nodes above -MaxHostsPerSite, interface colors by speed, physical card badges and
+                           card redundancy check, cabling table,
                            checks.
 
     Windows PowerShell 5.1 or PowerShell 7+. No module needed.
@@ -261,12 +265,20 @@ function Get-SpeedClass {
     return @{ Key = '100g'; Color = '#f4a6d7'; Label = '100G+' }
 }
 
+# Physical card of a vmnic from its PCI address: the ports of one card share the
+# domain:bus:device part and differ by function ("0000:1a:00.2" -> "0000:1a:00")
+function Get-CardKey {
+    param([string]$PciSlot)
+    if (-not $PciSlot) { return "" }
+    return ($PciSlot.Trim() -replace '\.[0-9a-fA-F]+$', '')
+}
+
 # Network signature of a host: two hosts with the same signature are drawn once
 # ("standard node"). IPs, MACs and switch ports are left out on purpose.
 function Get-HostSignature {
     param($HostUplinks, $HostVmks)
     $parts = @($HostUplinks | Sort-Object Switch, Uplink, Vmnic | ForEach-Object {
-        "$($_.SwitchType)|$($_.Switch)|$($_.SwitchMtu)|$($_.Uplink)|$($_.Vmnic)|$($_.SpeedMb)|$($_.LinkUp)|$(Get-SwitchName $_.NeighborSwitch)|$($_.CdpMtu)"
+        "$($_.SwitchType)|$($_.Switch)|$($_.SwitchMtu)|$($_.Uplink)|$($_.Vmnic)|$($_.SpeedMb)|$($_.LinkUp)|$(Get-SwitchName $_.NeighborSwitch)|$($_.CdpMtu)|$(Get-CardKey $_.PciSlot)"
     })
     $parts += @($HostVmks | Sort-Object Vmk | ForEach-Object {
         $pg = if ("$($_.PortGroup)".StartsWith('(port ')) { 'distributed port' } else { "$($_.PortGroup)" }
@@ -339,6 +351,9 @@ function Write-Utf8File {
 
 #region --- Traffic categories ---
 
+# Badge colors of the physical cards (C1, C2...)
+$CardColors = @('#0a2540', '#c2410c', '#7c3aed', '#047857', '#b91c1c', '#0369a1')
+
 $Categories = [ordered]@{
     mgmt    = @{ Color = '#3b8bff'; Label = 'Management' }
     vmotion = @{ Color = '#ffb020'; Label = 'vMotion' }
@@ -396,13 +411,14 @@ svg text{font-family:"Segoe UI",system-ui,sans-serif}
 <div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network diagram"></svg></div>
 <div class="key" id="key"></div>
 <main><h2>Checks</h2><div class="grid" id="finds"></div>
-<h2>Cabling</h2><div class="scroll"><table><thead><tr><th>Host</th><th>vmnic</th><th>Switch</th><th>Uplink</th><th>Speed</th><th>Neighbor</th><th>Port</th><th>Site</th></tr></thead><tbody id="cab"></tbody></table></div></main>
+<h2>Cabling</h2><div class="scroll"><table><thead><tr><th>Host</th><th>vmnic</th><th>Switch</th><th>Uplink</th><th>Speed</th><th>Neighbor</th><th>Port</th><th>PCI</th><th>Driver</th><th>Site</th></tr></thead><tbody id="cab"></tbody></table></div></main>
 <footer id="foot"></footer>
 <script>
 {
 const M=__MODEL__;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const L=M.legend,col=k=>(L[k]||{c:'#9aa8b6'}).c,lab=k=>(L[k]||{l:k}).l;
+const CC=['#0a2540','#c2410c','#7c3aed','#047857','#b91c1c','#0369a1'],cardCol=id=>CC[(parseInt(String(id).slice(1))-1)%CC.length];
 const sp=m=>m<=0?'down':m>=1000?(Math.round(m/100)/10)+'G':m+'M';
 const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
@@ -423,10 +439,10 @@ arr(M.switches).forEach(s=>{
  arr(s.ports).forEach(p=>o.push(`<g><title>${esc(p.tip)}</title><rect x="${p.x-9}" y="${p.my}" width="18" height="14" fill="${esc(p.fill||'#8fd3ff')}" stroke="#fff"/><text transform="translate(${p.x+4} ${p.ly}) rotate(-90)" text-anchor="${p.la}" fill="#e8f2fb" font-size="11.5">${esc(p.label)}</text></g>`));
 });
 arr(M.hosts).forEach(h=>{
- o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/>${h.count>1?`<rect x="${h.x+6}" y="${h.y-6}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".35"/><rect x="${h.x+12}" y="${h.y-12}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".2"/>`:''}<text x="${h.x+14}" y="${h.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(h.name)}${h.count>1?` <tspan fill="#4b6178" font-size="12" font-weight="400">${esc(arr(h.members).length>4?arr(h.members).slice(0,2).join(', ')+' … '+arr(h.members).slice(-1):arr(h.members).join(', '))}</tspan>`:''}${h.fd?` <tspan fill="#4b6178" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
+ o.push(`<g><title>${esc(h.full)}${h.fd?'\nvSAN fault domain: '+esc(h.fd):''}</title><rect x="${h.x}" y="${h.y}" width="${h.w}" height="${h.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/>${h.count>1?`<rect x="${h.x+6}" y="${h.y-6}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".35"/><rect x="${h.x+12}" y="${h.y-12}" width="${h.w}" height="${h.h}" rx="10" fill="none" stroke="#0a2540" stroke-opacity=".2"/>`:''}<text x="${h.x+14}" y="${h.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(h.name)}${h.count>1?` <tspan fill="#4b6178" font-size="12" font-weight="400">${esc(arr(h.members).length>2?arr(h.members)[0]+' … '+arr(h.members).slice(-1):arr(h.members).join(', '))}</tspan>`:''}${arr(h.cards).length?` <tspan fill="#4b6178" font-size="11" font-weight="400">${arr(h.cards).map(c=>esc(c.id)+' '+esc(String(c.key).replace(/^0000:/,''))+' '+esc(c.driver)).join(' · ')}</tspan>`:''}${h.fd?` <tspan fill="#4b6178" font-size="12" font-weight="400">FD ${esc(h.fd)}</tspan>`:''}</text></g>`);
  arr(h.groups).forEach(g=>{
   o.push(`<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="6" fill="${g.type==='VDS'?'#e3eef9':'#eef0f2'}" stroke="#9fb6cc"/><text x="${g.x+8}" y="${g.ly}" fill="#33506e" font-size="11.5" font-weight="600">${esc(g.label)}${g.type==='VDS'?' · VDS · MTU '+esc(g.mtu):''}</text>`);
-  arr(g.nics).forEach(n=>o.push(`<g><title>${esc(n.nic)} · ${esc(n.ul||g.type)} · ${sp(n.spd)} · ${n.up?'up':'down'}${n.nb?'\n'+esc(n.nb)+' '+esc(n.port):'\nno CDP/LLDP neighbor'}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="5" fill="${esc(n.fill)}" stroke="${n.up?'#0a2540':'#ff5c8a'}" stroke-width="${n.up?1:2}" ${n.usb?'stroke-dasharray="4 3"':''}/><text x="${n.cx}" y="${n.y+16}" text-anchor="middle" fill="#0a2540" font-size="13" font-weight="700">${esc(n.nic)}</text><text x="${n.cx}" y="${n.y+31}" text-anchor="middle" fill="#0a2540" font-size="11">${n.usb?'USB · ':''}${esc(n.ul||g.type)} · ${n.up?sp(n.spd):'DOWN'}</text></g>${n.up&&!n.nb&&g.type!=='vSS'?`<text x="${n.cx}" y="${n.ey===n.y?n.y-8:n.ey+16}" text-anchor="middle" fill="#ff5c8a" font-size="11">no neighbor</text>`:''}`));
+  arr(g.nics).forEach(n=>o.push(`<g><title>${esc(n.nic)} · ${esc(n.ul||g.type)} · ${sp(n.spd)} · ${n.up?'up':'down'}${n.pci?'\nCard '+esc(n.cardId)+' · PCI '+esc(n.pci)+' · '+esc(n.driver):''}${n.nb?'\n'+esc(n.nb)+' '+esc(n.port):'\nno CDP/LLDP neighbor'}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="5" fill="${esc(n.fill)}" stroke="${n.up?'#0a2540':'#ff5c8a'}" stroke-width="${n.up?1:2}" ${n.usb?'stroke-dasharray="4 3"':''}/><text x="${n.cx}" y="${n.y+16}" text-anchor="middle" fill="#0a2540" font-size="13" font-weight="700">${esc(n.nic)}</text><text x="${n.cx}" y="${n.y+31}" text-anchor="middle" fill="#0a2540" font-size="11">${n.usb?'USB · ':''}${esc(n.ul||g.type)} · ${n.up?sp(n.spd):'DOWN'}</text>${n.cardId?`<rect x="${n.x+n.w-22}" y="${n.y-7}" width="24" height="15" rx="7" fill="${cardCol(n.cardId)}"/><text x="${n.x+n.w-10}" y="${n.y+4}" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">${esc(n.cardId)}</text>`:''}</g>${n.up&&!n.nb&&g.type!=='vSS'?`<text x="${n.cx}" y="${n.ey===n.y?n.y-8:n.ey+16}" text-anchor="middle" fill="#ff5c8a" font-size="11">no neighbor</text>`:''}`));
   arr(g.vmks).forEach(v=>{const cats=arr(v.cats),k=cats[0],c=col(k),unk=cats.includes('unk');
    const dots=arr(v.dots).map(d=>d.st==='a'?`<circle cx="${d.x}" cy="${d.y}" r="4.5" fill="${c}"/>`:d.st==='s'?`<circle cx="${d.x}" cy="${d.y}" r="4" fill="none" stroke="${c}" stroke-width="1.6"/>`:`<circle cx="${d.x}" cy="${d.y}" r="4" fill="none" stroke="${c}" stroke-dasharray="1.5 1.5"/>`).join('');
    o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
@@ -438,7 +454,7 @@ bar.innerHTML=Object.keys(L).filter(k=>k!=='local').map(k=>`<button data-k="${es
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
  bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));
  svg.querySelectorAll('[data-s]').forEach(el=>{el.style.opacity=!focus||el.dataset.s.split(' ').includes(focus)?1:.1})});
-document.getElementById('key').innerHTML='<span>Solid = active uplink · dashed = standby · dotted = inferred (NSX TEP, vSS) · line width = speed · dot = uplink used by the VMkernel adapter</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
+document.getElementById('key').innerHTML='<span>Solid = active uplink · dashed = standby · dotted = inferred (NSX TEP, vSS) · line width = speed · dot = uplink used by the VMkernel adapter</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><b style="background:#0a2540;color:#fff;border-radius:7px;padding:0 6px;font-size:11px;margin-right:6px">C1</b>physical card (PCI address)</span><span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
 document.getElementById('cab').innerHTML=arr(M.cabling).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
 document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
 }
@@ -634,6 +650,12 @@ foreach ($cluster in $clusters) {
         $nicY = if ($flip) { $hy + $HH - 52 } else { $hy + 44 }
         $hu = @($clUplinks | Where-Object { $_.VMHost -eq $hn })
         $hv = @($clVmks | Where-Object { $_.VMHost -eq $hn })
+        # Cards of the host, numbered C1, C2... in PCI order
+        $cardKeys = @($hu | ForEach-Object { Get-CardKey $_.PciSlot } | Where-Object { $_ } | Sort-Object -Unique)
+        $cards = @(for ($ci = 0; $ci -lt $cardKeys.Count; $ci++) {
+            $ports = @($hu | Where-Object { (Get-CardKey $_.PciSlot) -eq $cardKeys[$ci] })
+            [ordered]@{ id = "C$($ci + 1)"; key = $cardKeys[$ci]; driver = (Get-Majority @($ports | ForEach-Object { $_.Driver })); ports = @($ports | ForEach-Object { $_.Vmnic }) }
+        })
         $typeRank = @{ VDS = 0; vSS = 1; Unused = 2 }
         $swList = @($hu | Group-Object { if ($_.SwitchType -eq 'Unused') { '(unused)' } else { $_.Switch } } |
             ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Type = $_.Group[0].SwitchType } } |
@@ -657,6 +679,7 @@ foreach ($cluster in $clusters) {
                     port = "$($n.NeighborPort)"; src = "$($n.NeighborSource)"; mgmt = "$($n.NeighborMgmtAddress)"
                     plat = "$($n.CdpPlatform)"; nbMtu = "$($n.CdpMtu)"
                     fill = (Get-SpeedClass $speed ("$($n.LinkUp)" -eq 'True')).Color; usb = ($n.Vmnic -like 'vusb*')
+                    pci = "$($n.PciSlot)"; driver = "$($n.Driver)"; cardId = $(if ($n.PciSlot) { "C$([array]::IndexOf($cardKeys, (Get-CardKey $n.PciSlot)) + 1)" } else { "" })
                     memberPorts = @($entry.Members | Where-Object { $_ -ne $hn } | ForEach-Object { $m = $_; $clUplinks | Where-Object { $_.VMHost -eq $m -and $_.Vmnic -eq $n.Vmnic } | ForEach-Object { "$(($m -split '\.')[0]): $(Get-SwitchName $_.NeighborSwitch) $($_.NeighborPort)" } })
                     x = $gx + $j * $COL + 5; y = $nicY; w = $COL - 10; h = 38; ey = $(if ($flip) { $nicY + 38 } else { $nicY }); cx = $gx + $j * $COL + $COL / 2
                     traffic = [ordered]@{}
@@ -706,7 +729,7 @@ foreach ($cluster in $clusters) {
         $hName = if ($members.Count -gt 1) { "Standard node x$($members.Count)" } else { ($hn -split '\.')[0] }
         $hFull = if ($members.Count -gt 1) { "$($members.Count) hosts with the same network configuration (drawn: $(($hn -split '\.')[0])):`n$($members -join ', ')" } else { $hn }
         foreach ($g in $groups) { foreach ($n in $g.nics) { $n.card = $(if ($members.Count -gt 1) { "$hName ($($members -join ', '))" } else { $n.host }) } }
-        $hosts.Add([ordered]@{ name = $hName; full = $hFull; count = $members.Count; members = $members; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
+        $hosts.Add([ordered]@{ name = $hName; full = $hFull; count = $members.Count; members = $members; cards = $cards; site = $hostSite[$hn]; fd = $fd; x = $x; y = $hy; w = $hw; h = $HH; groups = $groups.ToArray() })
         $x += $hw + $HG
     }
     #endregion
@@ -819,6 +842,23 @@ foreach ($cluster in $clusters) {
         if ($nb.Count -eq 1) { $single += "$($h.name) / $($g.label) -> $($nb[0])" }
     } }
     if ($single) { Add-Finding 'warn' "$($single.Count) VDS connected to a single switch" ($single -join '; ') }
+
+    # Card redundancy: the uplinks of a VDS should not all sit on one physical card
+    $oneCard = @(); $oneCardCount = 0; $noPci = $false
+    foreach ($h in $hosts) { foreach ($g in $h.groups) {
+        if ($g.type -ne 'VDS' -or $g.nics.Count -lt 2) { continue }
+        if (@($g.nics | Where-Object { -not $_.pci }).Count) { $noPci = $true; continue }
+        $cs = @($g.nics | ForEach-Object { $_.cardId } | Sort-Object -Unique)
+        if ($cs.Count -eq 1) {
+            $c = $h.cards | Where-Object { $_.id -eq $cs[0] } | Select-Object -First 1
+            $oneCardCount += $h.count
+            $oneCard += "$($h.name) / $($g.label): $(($g.nics | ForEach-Object { $_.nic }) -join ', ') on card $($cs[0]) ($($c.key), $($c.driver))"
+        }
+    } }
+    $cardHosts = @($hosts | Where-Object { @($_.cards).Count -eq 1 -and @($_.cards[0].ports | Where-Object { $_ -notlike 'vusb*' }).Count -gt 1 })
+    if ($oneCard) { Add-Finding 'warn' "$oneCardCount VDS with every uplink on one card" ("$($oneCard -join '; '). A failure of that card takes down every uplink of the VDS at once.$(if ($cardHosts) { " $((@($cardHosts) | ForEach-Object { $_.count } | Measure-Object -Sum).Sum) host(s) have a single card carrying all the physical uplinks of the host." })") }
+    elseif (-not $noPci) { Add-Finding 'ok' 'Card redundancy OK' 'The uplinks of every VDS are spread over at least two physical cards.' }
+    if ($noPci) { Add-Finding 'info' 'Card check incomplete' 'Some vmnics have no PCI address in the report: card redundancy not checked for them.' }
     else { Add-Finding 'ok' 'Switch redundancy OK' "Every VDS uplink set reaches at least two neighbor switches ($($switchNames -join ', '))." }
 
     $down = @($nicsAll | Where-Object { -not $_.up -and $_.swType -ne 'Unused' } | ForEach-Object { "$($_.card) $($_.nic)" })
@@ -877,7 +917,7 @@ foreach ($cluster in $clusters) {
     }
     $cabling = @($clUplinks | Sort-Object VMHost, Vmnic | ForEach-Object {
         [ordered]@{ h = ($_.VMHost -split '\.')[0]; n = $_.Vmnic; s = $(if ($_.SwitchType -eq 'Unused') { '(unused)' } else { $_.Switch }); u = $_.Uplink
-            sp = (Get-SpeedText $(if ("$($_.LinkUp)" -eq 'True') { [int]"0$($_.SpeedMb)" } else { 0 })); nb = (Get-SwitchName $_.NeighborSwitch); p = $_.NeighborPort; site = $hostSite[$_.VMHost] }
+            sp = (Get-SpeedText $(if ("$($_.LinkUp)" -eq 'True') { [int]"0$($_.SpeedMb)" } else { 0 })); nb = (Get-SwitchName $_.NeighborSwitch); p = $_.NeighborPort; pci = $_.PciSlot; drv = $_.Driver; site = $hostSite[$_.VMHost] }
     })
     $model = [ordered]@{
         title = "Network LLD - $cluster"; cluster = $cluster; source = (Split-Path -Path $prefixPath -Leaf)
@@ -962,7 +1002,8 @@ foreach ($cluster in $clusters) {
                 [void](Add-Cell "" "rounded=1;arcSize=2;html=1;fillColor=#ffffff;strokeColor=#6f8aa6;" ($h.x + 6) ($h.y - 6) $h.w $h.h "")
             }
             $mem = if ($h.count -gt 1) { " <font style='font-size:10px'>$(ConvertTo-XmlText ($h.members -join ', '))</font>" } else { "" }
-            $hl = "<b>$(ConvertTo-XmlText $h.name)</b>$mem$(if ($h.fd) { " <font style='font-size:10px'>(fault domain $(ConvertTo-XmlText $h.fd))</font>" })"
+            $cardTxt = if (@($h.cards).Count) { " <font style='font-size:10px'>$(ConvertTo-XmlText ((@($h.cards) | ForEach-Object { "$($_.id) $($_.key) $($_.driver)" }) -join ' · '))</font>" } else { "" }
+            $hl = "<b>$(ConvertTo-XmlText $h.name)</b>$mem$cardTxt$(if ($h.fd) { " <font style='font-size:10px'>(fault domain $(ConvertTo-XmlText $h.fd))</font>" })"
             [void](Add-Cell $hl "rounded=1;arcSize=2;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#0a2540;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=2;fontSize=14;fontColor=#0a2540;" $h.x $h.y $h.w $h.h $h.full)
             foreach ($g in $h.groups) {
                 $gFill = switch ($g.type) { 'VDS' { '#e3eef9' } 'vSS' { '#eef0f2' } default { '#f7f7f7' } }
@@ -974,6 +1015,10 @@ foreach ($cluster in $clusters) {
                     $nStroke = if ($n.up) { '#0a2540' } else { '#ff5c8a;strokeWidth=2' }
                     if ($n.usb) { $nStroke += ';dashed=1' }
                     [void](Add-Cell $nl "rounded=1;whiteSpace=wrap;html=1;fillColor=$($n.fill);strokeColor=$nStroke;fontColor=#0a2540;fontSize=11;" $n.x $n.y $n.w $n.h "$($n.nic) $(if ($n.up) { 'up' } else { 'down' })")
+                    if ($n.cardId) {
+                        $cc = $CardColors[([int]$n.cardId.Substring(1) - 1) % $CardColors.Count]
+                        [void](Add-Cell $n.cardId "rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=$cc;strokeColor=none;fontColor=#ffffff;fontSize=9;fontStyle=1;" ($n.x + $n.w - 22) ($n.y - 7) 24 15 "Card $($n.cardId) · PCI $($n.pci) · $($n.driver)")
+                    }
                 }
                 foreach ($v in $g.vmks) {
                     $c = $Categories[$v.cats[0]].Color

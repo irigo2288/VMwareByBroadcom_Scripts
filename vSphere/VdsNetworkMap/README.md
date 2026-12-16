@@ -121,9 +121,10 @@ Draws the network low-level design of each cluster from the CSV files above: ESX
 | Cable width | Link speed (100M to 100G) |
 | VMkernel row | Adapter, service, IP, VLAN, MTU; one dot under each vmnic it uses (filled = active, ring = standby, dotted ring = inferred) |
 | Interfaces | vmnic and switch port color = link speed (1G, 10G, 25G, 40/50G, 100G); red border = link down; dashed border = USB NIC (BMC) |
+| Physical cards | Badge **C1, C2...** on each vmnic: its physical card, from the PCI address (`PciSlot` column). Ports of one card share `domain:bus:device` and differ by function (`0000:1a:00.0`, `.1`, `.2`...). The host title lists its cards with their driver |
 | Large clusters | Above `-MaxHostsPerSite` hosts in a site (default 4), hosts with the same network configuration are drawn once as a stacked **Standard node xN** card; switch port labels show `+N`. Every host and port stays in the **cabling table** of the HTML page |
 | Sites | Colored bands. Site of a host: `-SiteMap`, then vSAN fault domain (`VsanFaultDomain` column), then `-SiteRegex` on its switches, then **automatic detection**: hosts and switches cabled together form a site, named after the switch name token that differs between sites (`SW-NLDW6_1_05_A` / `SW-NLDW7_1_05_A` -> NLDW6 / NLDW7). With a fault domain, the detected name is shown next to it. Two sites (stretched cluster): the second site is drawn below the first one, mirrored, switches face to face on each side of a separator line, joined through an inter-site cloud (DCI / WAN, drawn as a reminder only: vCenter does not see it). Three sites or more: side by side, joined by a dotted link |
-| Checks | Switch redundancy per VDS, vmnic down, link up without CDP/LLDP neighbor, VMkernel adapter without service, MTU (VMkernel > VDS, VDS > physical port), mixed link speeds on a VDS. Shown in the console and in the HTML page |
+| Checks | Switch redundancy per VDS, vmnic down, link up without CDP/LLDP neighbor, VMkernel adapter without service, MTU (VMkernel > VDS, VDS > physical port), mixed link speeds on a VDS, **VDS with every uplink on one physical card** (one card failure takes all of them down). Shown in the console and in the HTML page |
 
 ### Usage
 
@@ -181,6 +182,7 @@ Per cluster:
 
 - **NSX TEP teaming** is defined in the NSX uplink profile, not in vCenter: TEP paths are drawn as inferred on every uplink of the VDS.
 - **Standard vSwitch teaming** is not in the reports: vSS paths are drawn as inferred.
+- **Physical cards** are found from the PCI address. A few cards expose their ports behind an internal PCIe switch, on different bus numbers: they would show as two cards. Check against the server inventory if in doubt.
 - **Inter-site links** (DCI, ISL) are not discovered: the link drawn between sites only marks where they are.
 - **Automatic site detection** sees each separate group of cabled switches as a site. Several racks on separate leaf pairs in one site would show as several sites: use `-SiteMap`, `-SiteRegex` or `-NoSiteAutoDetect`.
 - The layout puts every drawn host of a site on one row: large clusters give a wide diagram (scroll in the HTML page, zoom in draw.io).
@@ -189,7 +191,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, cabling table, checks |
+| 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex, automatic detection), two-site mirrored layout with inter-site cloud, standard nodes above `-MaxHostsPerSite`, interface colors by speed, physical card badges and card redundancy check, cabling table, checks |
 
 ## Changelog
 
