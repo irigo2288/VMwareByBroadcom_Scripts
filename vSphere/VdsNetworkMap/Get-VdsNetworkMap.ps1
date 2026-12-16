@@ -18,7 +18,8 @@
          or Standard vSwitch, or "unused"
       3. Asks the host for its CDP / LLDP neighbors (HostNetworkSystem.QueryNetworkHint):
          switch name, switch port, platform, management address, native VLAN...
-      4. Lists the VMkernel adapters: switch, port group, VLAN, IP / mask / gateway, MTU,
+      4. Reads the vSAN fault domain of the host (sites of a stretched cluster)
+      5. Lists the VMkernel adapters: switch, port group, VLAN, IP / mask / gateway, MTU,
          TCP/IP stack and enabled services (Management, vMotion, vSAN, NSX TEP...)
     Then it lists the distributed port groups of the VDS in scope (VLAN / trunk / PVLAN /
     NSX segment, teaming policy, active and standby uplinks).
@@ -57,14 +58,23 @@
     One cluster.
 
 .EXAMPLE
+    .\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local -ClusterName "wld01-cl01" -OutputFolder C:\Reports -FilePrefix wld01
+    .\New-VdsLldDiagram.ps1 -InputPath C:\Reports\wld01
+
+    Collect, then draw the network LLD of the cluster (HTML + draw.io).
+
+.EXAMPLE
     .\Get-VdsNetworkMap.ps1 -VMHostName "esx01.example.local" -OutputFolder C:\Reports
 
     One host, reusing an existing Connect-VIServer session.
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.2
+    Version : 1.1.0
     Changelog:
+      1.1.0 (2026-12-16) - New VsanFaultDomain column in the Uplinks report (vSAN fault domain
+                           of the host, e.g. the sites of a stretched cluster), used by
+                           New-VdsLldDiagram.ps1 to place hosts per site.
       1.0.2 (2026-12-15) - Fix: "Index operation failed" for VMkernel adapters on a distributed
                            port without port group (NSX TEP vmk10 / vmk11).
       1.0.1 (2026-12-15) - Fix: VDS read failed (invalid property path), which left the VDS
@@ -275,6 +285,7 @@ $hostProps = @(
     "Name",
     "Config.Network",
     "Config.VirtualNicManagerInfo",
+    "Config.VsanHostConfig",
     "ConfigManager.NetworkSystem"
 )
 
@@ -299,6 +310,12 @@ foreach ($vmh in $vmHosts) {
         Write-Log "$($vmh.Name): cannot read network config: $_" "ERROR"
         $skipped.Add($vmh.Name)
         continue
+    }
+
+    # vSAN fault domain of the host (e.g. preferred / secondary site of a stretched cluster)
+    $faultDomain = ""
+    if ($hv.Config.VsanHostConfig -and $hv.Config.VsanHostConfig.FaultDomainInfo) {
+        $faultDomain = "$($hv.Config.VsanHostConfig.FaultDomainInfo.Name)"
     }
 
     # --- vmnic -> switch / uplink mapping ---
@@ -376,6 +393,7 @@ foreach ($vmh in $vmHosts) {
         $uplinkReport.Add([PSCustomObject][ordered]@{
             Cluster               = $hostCluster
             VMHost                = $vmh.Name
+            VsanFaultDomain       = $faultDomain
             Vmnic                 = $p.Device
             Mac                   = $p.Mac
             LinkUp                = [bool]$p.LinkSpeed

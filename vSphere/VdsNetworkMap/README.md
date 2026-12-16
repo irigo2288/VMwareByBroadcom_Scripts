@@ -3,7 +3,8 @@
 Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.2 (see [Changelog](#changelog))
+- **Version:** 1.1.0 (see [Changelog](#changelog))
+- **Companion script:** [New-VdsLldDiagram.ps1](#network-lld-diagram-new-vdsllddiagramps1) draws the network LLD of a cluster (HTML + draw.io) from these CSV files
 - **Targets:** VCF 5.2 (vCenter / ESXi 8.0 U3) and VCF 9.x (vCenter / ESXi 9.x)
 - **Status:** 1.0.0 run on a CDP-only VCF environment; 1.0.1 and 1.0.2 fix the issues found there. LLDP output not yet checked on a real switch: see [Assumptions to check](#assumptions-to-check).
 
@@ -17,6 +18,7 @@ Scope: the whole vCenter (default), one or more clusters (`-ClusterName`) or one
 | 2 | Read every VDS and distributed port group once | `Get-View -ViewType VmwareDistributedVirtualSwitch / DistributedVirtualPortgroup` |
 | 3 | For each host (Connected or Maintenance): read the network config | `HostSystem.Config.Network` |
 | 4 | Map each vmnic to its VDS + uplink name (`uplink1`...), its Standard vSwitch, or `Unused` | `ProxySwitch.Spec.Backing.PnicSpec` + `ProxySwitch.UplinkPort` |
+| 4b | Read the vSAN fault domain of the host (sites of a stretched cluster) | `Config.VsanHostConfig.FaultDomainInfo` |
 | 5 | Get the CDP / LLDP neighbor of each vmnic | `HostNetworkSystem.QueryNetworkHint` (`PhysicalNicCdpInfo`, `LinkLayerDiscoveryProtocolInfo`) |
 | 6 | List the VMkernel adapters with switch, port group, VLAN, IP, gateway, MTU, TCP/IP stack and services | `Config.Network.Vnic` + `Config.VirtualNicManagerInfo` |
 | 7 | List the distributed port groups of the VDS used by the hosts in scope | VLAN / trunk / PVLAN / NSX segment, teaming, active and standby uplinks |
@@ -72,7 +74,7 @@ Connect-VIServer vcenter.example.local
 
 | Columns | Content |
 |---|---|
-| `Cluster`, `VMHost`, `Vmnic`, `Mac`, `LinkUp`, `SpeedMb`, `FullDuplex`, `Driver`, `PciSlot` | Physical NIC |
+| `Cluster`, `VMHost`, `VsanFaultDomain` (1.1.0+, empty when no fault domain), `Vmnic`, `Mac`, `LinkUp`, `SpeedMb`, `FullDuplex`, `Driver`, `PciSlot` | Physical NIC |
 | `SwitchType` (`VDS`, `vSS`, `Unused`), `Switch`, `SwitchVersion`, `SwitchMtu`, `Uplink`, `DiscoveryConfig` | Virtual switch side. `DiscoveryConfig` is `protocol/operation`, e.g. `lldp/both` |
 | `NeighborSource`, `NeighborSwitch`, `NeighborPort`, `NeighborMgmtAddress` | Short view: CDP when present, otherwise LLDP |
 | `CdpDeviceId`, `CdpPortId`, `CdpPlatform`, `CdpSoftwareVersion`, `CdpMgmtAddress`, `CdpNativeVlan`, `CdpMtu`, `CdpSystemName`, `CdpLocation` | Full CDP data |
@@ -102,10 +104,88 @@ To check in a lab before relying on the report:
 - **Several vCenters.** The script works on one vCenter: `-vCenterServer`, otherwise the default connection. Run it once per vCenter (management and each workload domain in VCF).
 - **IPv6** addresses of VMkernel adapters are not exported.
 
+## Network LLD diagram (New-VdsLldDiagram.ps1)
+
+Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
+
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.0.0 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
+
+### What it draws
+
+| Element | How |
+|---|---|
+| Cable color | Traffic carried by the cable: Management, vMotion, vSAN, NSX TEP, Replication, FT, NVMe/TCP, Provisioning, BMC, VMkernel without service. One line per traffic type |
+| Cable style | Solid = active uplink, dashed = standby uplink, dotted = inferred (NSX TEP and Standard vSwitch: no teaming in the reports) |
+| Cable width | Link speed (100M to 100G) |
+| VMkernel row | Adapter, service, IP, VLAN, MTU; one dot under each vmnic it uses (filled = active, ring = standby, dotted ring = inferred) |
+| Sites | Colored bands. Site of a host: `-SiteMap`, then vSAN fault domain (`VsanFaultDomain` column), then `-SiteRegex` on its switches. Two sites (stretched cluster): the second site is drawn below the first one, mirrored, switches face to face on each side of a separator line, joined through an inter-site cloud (DCI / WAN, drawn as a reminder only: vCenter does not see it). Three sites or more: side by side, joined by a dotted link |
+| Checks | Switch redundancy per VDS, vmnic down, link up without CDP/LLDP neighbor, VMkernel adapter without service, MTU (VMkernel > VDS, VDS > physical port), mixed link speeds on a VDS. Shown in the console and in the HTML page |
+
+### Usage
+
+```powershell
+# Latest reports in a folder, one HTML + one draw.io per cluster
+.\New-VdsLldDiagram.ps1 -InputPath C:\Reports
+
+# One cluster, site taken from the switch name (SW-NLDW6_1_05_A -> NLDW6)
+.\New-VdsLldDiagram.ps1 -InputPath C:\Reports\VdsNetworkMap-20261216-091821-Uplinks.csv -ClusterName "wld01-cl01" -SiteRegex '^SW-([^_]+)_'
+
+# Sites from a mapping file, HTML only
+.\New-VdsLldDiagram.ps1 -InputPath C:\Reports -SiteMap .\sites.csv -Format Html
+
+# Collect, then draw
+.\Get-VdsNetworkMap.ps1 -vCenterServer vcenter.example.local -ClusterName "wld01-cl01" -OutputFolder C:\Reports -FilePrefix wld01
+.\New-VdsLldDiagram.ps1 -InputPath C:\Reports\wld01
+```
+
+`sites.csv` (`;` or `,` delimiter, wildcards accepted, first match wins; `Name` is a host or a switch):
+
+```text
+Name;Site
+sw-par-*;Paris
+sw-lyo-*;Lyon
+esx0[1-4]*;Paris
+```
+
+### Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `-InputPath` | `.` | Folder (latest `*-Uplinks.csv` in it), one of the CSV files, or the file prefix |
+| `-ClusterName` | all clusters | Clusters to draw (wildcards accepted) |
+| `-SiteMap` | none | CSV file with `Name` and `Site` columns |
+| `-SiteRegex` | none | Regex on the neighbor switch name; the first capture group is the site |
+| `-Format` | `Html`, `DrawIo` | Output formats |
+| `-OutputFolder` | folder of the input files | Output folder, created if missing |
+| `-FilePrefix` | prefix of the input files | Output file name prefix |
+
+### Output
+
+Per cluster:
+
+- `<prefix>-<cluster>-LLD.html`: self-contained page (no internet needed). Click a traffic type to isolate its path, hover any element for its details (IP, port group, active / standby uplinks, switch port...). Checks are listed under the diagram.
+- `<prefix>-<cluster>-LLD.drawio`: editable diagram for draw.io / diagrams.net (desktop or web). Export to PNG, SVG, PDF or Visio from there.
+
+### Limits
+
+- **NSX TEP teaming** is defined in the NSX uplink profile, not in vCenter: TEP paths are drawn as inferred on every uplink of the VDS.
+- **Standard vSwitch teaming** is not in the reports: vSS paths are drawn as inferred.
+- **Inter-site links** (DCI, ISL) are not discovered: the link drawn between sites only marks where they are.
+- The layout puts every host of a cluster on one row: large clusters give a wide diagram (scroll in the HTML page, zoom in draw.io).
+
+### Changelog (New-VdsLldDiagram.ps1)
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0.0 | 2026-12-16 | First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV reports, traffic colors, link speed, active / standby / inferred paths, sites (mapping file, vSAN fault domain, switch name regex), two-site mirrored layout with inter-site cloud, checks |
+
 ## Changelog
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.1.0 | 2026-12-16 | New `VsanFaultDomain` column in the Uplinks report (vSAN fault domain of the host), used by New-VdsLldDiagram.ps1 to place hosts per site |
 | 1.0.2 | 2026-12-15 | Fix: `Index operation failed` for VMkernel adapters on a distributed port without port group (NSX TEP `vmk10` / `vmk11`); `PortGroup` then shows `(port <key>, no port group)` |
 | 1.0.1 | 2026-12-15 | Fix: reading the VDS failed (property path into a VDS subtype), which caused an error and left the PortGroups report empty and the VDS version / discovery columns blank. Fix: `Cluster` column showed `System.String[]`. Empty reports are no longer written |
 | 1.0.0 | 2026-12-15 | First version: vmnic / VDS uplink mapping, CDP and LLDP neighbors, VMkernel adapters, distributed port groups, CSV export |
