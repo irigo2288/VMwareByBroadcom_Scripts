@@ -181,9 +181,9 @@ Draws the high-level view that the per-cluster LLD does not give: every workload
 
 | Element | How |
 |---|---|
-| Switches | CDP / LLDP neighbors, grouped in site bands. With two sites, the first site is above the domains and the second one below, so a stretched cluster links up and down |
-| Domains | One frame per workload domain: name, type (MANAGEMENT / VI) and vCenter when `domains.csv` is there |
-| Clusters | One card per cluster: hosts per site, vmnics per host ("4 × 25G"), VDS count, one line per VMkernel network (service, VLAN, subnet, MTU, hosts when not all). A click opens the cluster LLD when the file is found |
+| Switches | CDP / LLDP neighbors drawn as 1U switches, used ports lit in the link speed color, grouped in site bands. With two sites, the first site is above the domains and the second one below, so a stretched cluster links up and down |
+| Domains | One frame per workload domain with a MGMT / VI badge (vCenter in the tooltip) when `domains.csv` is there |
+| Clusters | One card per cluster: one ESXi server icon per site, stacked with a "×N" badge for N hosts, its vmnic ports colored by speed; one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...) with VLAN, subnet and MTU in the tooltip; a red badge with the number of warnings. A click opens the cluster LLD when the file is found |
 | Links | One line per cluster and switch, labeled with the number of vmnics and their speed ("16 × 25G", "1 down" in red). Color = speed, width = speed and number of links |
 | Checks | VDS cabled to one switch only, same VLAN with two subnets on one switch, MTU differences for one service between clusters, switches shared by domains, VMkernel adapters without service, vmnics without neighbor |
 | Tables | VMkernel networks (domain, cluster, service, VDS, port group, VLAN, subnet, MTU, hosts) and switches (site, platform, management address, ports, domains, clusters) |
