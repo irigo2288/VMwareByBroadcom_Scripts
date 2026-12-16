@@ -1,0 +1,981 @@
+﻿<#
+.SYNOPSIS
+    Draws the network overview of a whole VCF instance, or of one workload domain, from the
+    CSV reports of Get-VdsNetworkMap.ps1: workload domains, clusters, neighbor switches and
+    sites, with the aggregated links between clusters and switches and the VMkernel networks
+    (VLAN, subnet, MTU) of each cluster. Writes an interactive HTML page and an editable
+    draw.io file.
+
+.DESCRIPTION
+    Works offline: it only reads the CSV files written by Get-VdsNetworkMap.ps1 (no vCenter
+    connection, no PowerCLI). It is the high-level companion of New-VdsLldDiagram.ps1: the LLD
+    shows every vmnic and VMkernel adapter of one cluster, the overview shows every cluster
+    of every domain on one page.
+
+    Input: the output folder of Get-VcfNetworkMap.ps1 (one subfolder per workload domain,
+    plus a domains.csv file with the domain type and vCenter), or any folder that holds
+    Get-VdsNetworkMap.ps1 reports: each subfolder (or each report in the folder itself) is
+    one domain, named after the subfolder (or the file prefix).
+
+    Views (-View):
+      Global  one page with every domain. In the HTML page, the domain buttons highlight one
+              domain and dim the others.
+      Domain  one page per workload domain, with only its clusters and switches.
+
+    Each view shows:
+      - the neighbor switches (CDP / LLDP), grouped by site. With two sites, the switches of
+        the first site are drawn above the domains and the switches of the second site below
+        them, so a stretched cluster links up and down;
+      - the domains as frames, with one card per cluster: hosts per site, vmnics per host,
+        VDS, and one line per VMkernel network (service, VLAN, subnet, MTU). In the HTML page,
+        a click on a cluster opens its LLD (New-VdsLldDiagram.ps1) when the file is found;
+      - one line per cluster and switch, labeled with the number of links and their speed
+        ("8 x 25G"). Line color = speed, line width = speed and number of links;
+      - checks across domains: VDS cabled to one switch only, VLAN used for two subnets on
+        the same switch, MTU differences for the same service, switches shared by domains,
+        VMkernel adapters without service, vmnics without neighbor;
+      - the VMkernel network table and the switch table.
+
+    Sites, in this order: -SiteMap file (switch or host name -> site), -SiteRegex on the
+    switch name, then automatic detection: switches cabled together form a group, and the
+    site is the first switch name token that is the same within each group
+    ("SW-NLDW6_1_05_A" -> NLDW6). A host takes the site of most of its switches, then its
+    vSAN fault domain.
+
+    Output files (in -OutputFolder, by default the input folder):
+      VCF-Network-Overview.html / .drawio       global view
+      <domain>-Network-Overview.html / .drawio  domain view, in the domain subfolder
+
+.PARAMETER InputPath
+    Output folder of Get-VcfNetworkMap.ps1, a folder that holds Get-VdsNetworkMap.ps1
+    reports (in subfolders or not), or the path of one *-Uplinks.csv report. Default: the
+    current folder.
+
+.PARAMETER DomainName
+    Only these domains (wildcards allowed). Default: all domains found.
+
+.PARAMETER View
+    Global, Domain or both (default).
+
+.PARAMETER SiteMap
+    CSV file with the columns Name and Site: switch or host name (wildcards allowed) -> site.
+
+.PARAMETER SiteRegex
+    Regular expression on the switch name; the first capture group (or the whole match) is
+    the site name. Example: '^SW-([^_]+)_' turns "SW-NLDW6_1_05_A" into NLDW6.
+
+.PARAMETER NoSiteAutoDetect
+    No automatic site detection from the switch names.
+
+.PARAMETER Format
+    Html, DrawIo or both (default).
+
+.PARAMETER OutputFolder
+    Folder of the global view. Default: the input folder. The domain views are written in
+    the domain subfolders when the input has them, otherwise in this folder.
+
+.PARAMETER Title
+    Title of the global view. Default: "VCF network overview".
+
+.PARAMETER PassThru
+    Returns one object per file set written (View, Domain, Html, DrawIo).
+
+.EXAMPLE
+    .\New-VcfNetworkOverview.ps1 -InputPath .\VcfNetworkMap-20261216-112751
+
+    Global view and one view per domain, from the output folder of Get-VcfNetworkMap.ps1.
+
+.EXAMPLE
+    .\New-VcfNetworkOverview.ps1 -InputPath .\VcfNetworkMap-20261216-112751 -View Domain -DomainName "*w01*"
+
+    Only the view of the domains whose name contains w01.
+
+.EXAMPLE
+    .\New-VcfNetworkOverview.ps1 -InputPath C:\Reports -View Global -SiteRegex '^SW-([^_]+)_' -Format Html
+
+    Global view of reports collected by hand (one subfolder per vCenter), sites from the
+    switch names, HTML only.
+
+.EXAMPLE
+    .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SkipCertificateCheck
+
+    Get-VcfNetworkMap.ps1 1.1.0+ runs this script by itself after the collection and links
+    the overviews from its index.html page.
+
+.NOTES
+    Author  : Valentin Collin (valentin@vcollin.com)
+    Version : 1.0.0
+    Changelog:
+      1.0.0 (2026-12-16) - First version: global and per domain network overview (HTML and
+                           draw.io) from Get-VdsNetworkMap reports: domains, clusters, switches
+                           per site, aggregated links, VMkernel networks, cross-domain checks.
+
+    Windows PowerShell 5.1 or PowerShell 7+. No module needed.
+    Same CSV files as New-VdsLldDiagram.ps1 (Get-VdsNetworkMap.ps1 1.0.0+, 1.1.0+ for the
+    vSAN fault domain).
+#>
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $false, Position = 0)]
+    [string]$InputPath = ".",
+
+    [Parameter(Mandatory = $false)]
+    [string[]]$DomainName,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("Global", "Domain")]
+    [string[]]$View = @("Global", "Domain"),
+
+    [Parameter(Mandatory = $false)]
+    [string]$SiteMap,
+
+    [Parameter(Mandatory = $false)]
+    [string]$SiteRegex,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoSiteAutoDetect,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("Html", "DrawIo")]
+    [string[]]$Format = @("Html", "DrawIo"),
+
+    [Parameter(Mandatory = $false)]
+    [string]$OutputFolder,
+
+    [Parameter(Mandatory = $false)]
+    [string]$Title = "VCF network overview",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$PassThru
+)
+
+$ScriptVersion = "1.0.0"
+
+#region --- Helper Functions ---
+
+function Write-Log {
+    param([string]$Message, [string]$Level = "INFO")
+    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    $color = switch ($Level) {
+        "INFO"    { "Cyan" }
+        "SUCCESS" { "Green" }
+        "WARN"    { "Yellow" }
+        "ERROR"   { "Red" }
+        default   { "White" }
+    }
+    Write-Host "[$timestamp][$Level] $Message" -ForegroundColor $color
+}
+
+function Import-DelimitedFile {
+    param([string]$Path)
+    $first = Get-Content -Path $Path -TotalCount 1 -Encoding UTF8
+    $delim = if ($first -match ';') { ';' } else { ',' }
+    return @(Import-Csv -Path $Path -Delimiter $delim -Encoding UTF8)
+}
+
+# "SW-A(SAL2045VX69)" -> "SW-A"
+function Get-SwitchName {
+    param([string]$Name)
+    return ($Name -replace '\([^)]*\)\s*$', '').Trim()
+}
+
+function Get-SpeedText {
+    param([int]$SpeedMb)
+    if ($SpeedMb -le 0) { return "down" }
+    if ($SpeedMb -ge 1000) { return "$([math]::Round($SpeedMb / 1000, 1))G" }
+    return "$($SpeedMb)M"
+}
+
+# Line color and legend label by link speed
+function Get-SpeedClass {
+    param([int]$SpeedMb)
+    if ($SpeedMb -le 0)     { return @{ Key = 'down'; Color = '#ff5c8a'; Label = 'Down' } }
+    if ($SpeedMb -le 1000)  { return @{ Key = '1g';   Color = '#7f93a8'; Label = '1G or less' } }
+    if ($SpeedMb -le 10000) { return @{ Key = '10g';  Color = '#2f7fe0'; Label = '10G' } }
+    if ($SpeedMb -le 25000) { return @{ Key = '25g';  Color = '#139a6a'; Label = '25G' } }
+    if ($SpeedMb -le 50000) { return @{ Key = '50g';  Color = '#c98a00'; Label = '40/50G' } }
+    return @{ Key = '100g'; Color = '#c03b8f'; Label = '100G+' }
+}
+
+# Traffic categories of a VMkernel adapter, most important first
+function Get-VmkCategory {
+    param($Vmk, [bool]$OnBmcSwitch)
+    $s = "$($Vmk.Services)".ToLower()
+    $cats = [System.Collections.Generic.List[string]]::new()
+    if ($s -match 'management')                     { $cats.Add('mgmt') }
+    if ($s -match 'vmotion' -or $Vmk.TcpIpStack -eq 'vmotion') { $cats.Add('vmotion') }
+    if ($s -match 'vsan')                           { $cats.Add('vsan') }
+    if ($Vmk.TcpIpStack -eq 'vxlan' -or $s -match 'vnetworking') { $cats.Add('tep') }
+    if ($s -match 'replication')                    { $cats.Add('vr') }
+    if ($s -match 'faulttolerance')                 { $cats.Add('ft') }
+    if ($s -match 'nvme')                           { $cats.Add('nvme') }
+    if ($s -match 'provisioning')                   { $cats.Add('prov') }
+    if ($cats.Count -eq 0) {
+        if ($Vmk.TcpIpStack -eq 'hyperbus') { $cats.Add('local') }
+        elseif ($OnBmcSwitch)               { $cats.Add('bmc') }
+        elseif ($s)                         { $cats.Add('other') }
+        else                                { $cats.Add('unk') }
+    }
+    return , $cats.ToArray()
+}
+
+# "10.150.2.11" + "255.255.255.0" -> "10.150.2.0/24"
+function Get-SubnetText {
+    param($Vmk)
+    if ("$($Vmk.Dhcp)" -eq 'True') { return 'DHCP' }
+    $ip = "$($Vmk.IPv4)".Trim()
+    if (-not $ip) { return '' }
+    if ($ip -like '169.254.*') { return 'link-local' }
+    try {
+        $ipBytes = [System.Net.IPAddress]::Parse($ip).GetAddressBytes()
+        $maskBytes = [System.Net.IPAddress]::Parse("$($Vmk.SubnetMask)".Trim()).GetAddressBytes()
+    } catch { return $ip }
+    $net = for ($i = 0; $i -lt 4; $i++) { $ipBytes[$i] -band $maskBytes[$i] }
+    $bits = 0
+    foreach ($b in $maskBytes) { $bits += ([Convert]::ToString($b, 2) -replace '0', '').Length }
+    return "$($net -join '.')/$bits"
+}
+
+function Get-MappedSite {
+    param([string[]]$Names)
+    foreach ($mapRow in $script:siteRows) {
+        foreach ($n in $Names) {
+            if ($n -and $n -like $mapRow.Name) { return "$($mapRow.Site)" }
+        }
+    }
+    return ""
+}
+
+function Get-Majority {
+    param([string[]]$Values)
+    $v = @($Values | Where-Object { $_ })
+    if ($v.Count -eq 0) { return "" }
+    return ($v | Group-Object | Sort-Object Count -Descending | Select-Object -First 1).Name
+}
+
+# Automatic site detection over every domain: switches cabled to the same hosts form a group
+# (a leaf pair, a rack...). The site is the first switch name token that is the same within
+# each group and not generic; groups with the same token share the site ("SW-NLDW6_1_05_A"
+# and "SW-NLDW6_1_07_A" -> NLDW6). A token that gives two sites or more wins over one that
+# gives a single site.
+function Get-AutoSiteGlobal {
+    param($Rows, [string[]]$Switches)
+    $result = @{}
+    if (-not $Switches -or $Switches.Count -eq 0) { return $result }
+    $adj = @{}
+    foreach ($r in $Rows) {
+        if (-not $r.NeighborSwitch) { continue }
+        $sKey = "s:" + (Get-SwitchName $r.NeighborSwitch); $hKey = "h:" + $r.VMHost
+        foreach ($pair in @(@($sKey, $hKey), @($hKey, $sKey))) {
+            if (-not $adj.ContainsKey($pair[0])) { $adj[$pair[0]] = [System.Collections.Generic.HashSet[string]]::new() }
+            [void]$adj[$pair[0]].Add($pair[1])
+        }
+    }
+    $comp = @{}; $n = 0
+    foreach ($k in @($adj.Keys | Sort-Object)) {
+        if ($comp.ContainsKey($k)) { continue }
+        $n++; $comp[$k] = $n
+        $q = [System.Collections.Generic.Queue[string]]::new(); $q.Enqueue($k)
+        while ($q.Count -gt 0) {
+            $cur = $q.Dequeue()
+            foreach ($nb in $adj[$cur]) { if (-not $comp.ContainsKey($nb)) { $comp[$nb] = $n; $q.Enqueue($nb) } }
+        }
+    }
+    $tok = @{}
+    foreach ($sw in $Switches) { $tok[$sw] = @($sw -split '[-_.\s]+' | Where-Object { $_ }) }
+    $groups = @($Switches | Group-Object { $comp["s:$_"] })
+    $maxLen = ($Switches | ForEach-Object { $tok[$_].Count } | Measure-Object -Maximum).Maximum
+    $generic = '^(sw|switch|leaf|tor|spine|core|bl|lf|n\d+k|\d{1,3}|[a-d])$'
+    for ($pass = 0; $pass -lt 2; $pass++) {
+        for ($i = 0; $i -lt $maxLen; $i++) {
+            $vals = @(); $ok = $true
+            foreach ($g in $groups) {
+                $u = @($g.Group | ForEach-Object { $t = $tok[$_]; if ($i -lt $t.Count) { $t[$i] } else { '' } } | Sort-Object -Unique)
+                if ($u.Count -ne 1 -or -not $u[0] -or $u[0] -match $generic) { $ok = $false; break }
+                $vals += $u[0]
+            }
+            if (-not $ok) { continue }
+            $distinct = @($vals | Sort-Object -Unique).Count
+            if ($pass -eq 0 -and $distinct -lt 2) { continue }
+            for ($j = 0; $j -lt $groups.Count; $j++) { foreach ($sw in $groups[$j].Group) { $result[$sw] = $vals[$j] } }
+            return $result
+        }
+    }
+    return $result
+}
+
+function ConvertTo-XmlText {
+    param([string]$Text)
+    return [System.Security.SecurityElement]::Escape("$Text")
+}
+
+function Write-Utf8File {
+    param([string]$Path, [string]$Content)
+    [System.IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Link from a page in $From to the file $Target: relative when the target is in the same
+# folder or below it
+function Get-RelativeLink {
+    param([string]$From, [string]$Target)
+    if (-not $Target) { return "" }
+    $base = $From.TrimEnd('\', '/')
+    if ($Target.StartsWith($base + [System.IO.Path]::DirectorySeparatorChar) -or $Target.StartsWith($base + '/')) {
+        return (($Target.Substring($base.Length + 1) -split '[\\/]') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+    }
+    return ([uri]$Target).AbsoluteUri
+}
+
+#endregion
+
+#region --- Traffic categories and layout constants ---
+
+$Categories = [ordered]@{
+    mgmt    = @{ Color = '#3b8bff'; Label = 'Management' }
+    vmotion = @{ Color = '#ffb020'; Label = 'vMotion' }
+    vsan    = @{ Color = '#19c98f'; Label = 'vSAN' }
+    tep     = @{ Color = '#b86bff'; Label = 'NSX TEP' }
+    vr      = @{ Color = '#00c2d1'; Label = 'Replication' }
+    ft      = @{ Color = '#ff7a45'; Label = 'Fault Tolerance' }
+    nvme    = @{ Color = '#d4c21a'; Label = 'NVMe/TCP' }
+    prov    = @{ Color = '#8fa0ff'; Label = 'Provisioning' }
+    other   = @{ Color = '#a9b7c6'; Label = 'Other service' }
+    bmc     = @{ Color = '#7f93a8'; Label = 'BMC' }
+    unk     = @{ Color = '#ff5c8a'; Label = 'No service' }
+}
+$CatOrder = @($Categories.Keys)
+
+# Names in capitals, never reused in lower case (PowerShell names are case-insensitive)
+$OV_MARGIN  = 40    # page margin
+$OV_CARD_W  = 340   # cluster card width
+$OV_CARD_G  = 24    # gap between cluster cards
+$OV_DOM_PAD = 18    # domain frame padding
+$OV_DOM_HDR = 54    # domain frame header
+$OV_DOM_G   = 48    # gap between domains
+$OV_SW_W    = 236   # switch width
+$OV_SW_H    = 60    # switch height
+$OV_SW_G    = 18    # gap between switches
+$OV_SITE_G  = 56    # gap between sites in one row
+$OV_LINKS_H = 190   # vertical room for the links
+$OV_SVC_H   = 22    # one VMkernel network line in a card
+$OV_MAX_SVC = 9     # VMkernel network lines per card
+
+#endregion
+
+#region --- HTML template ---
+
+$HtmlTemplate = @'
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{--ink:#0a2540;--mute:#4b6178;--line:#d8e2ec;--sea:#0a2540}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+header{background:var(--sea);color:#fff;padding:20px 24px 4px}
+h1{font-weight:300;font-size:34px;line-height:1.1;margin:0 0 6px}
+header p{color:#c9e4f7;margin:0 0 10px;font-size:14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0 14px}
+.bar button{font:600 13px "Segoe UI",sans-serif;min-height:38px;padding:0 14px;border-radius:19px;border:1px solid #2c4d70;background:#0f3157;color:#fff;cursor:pointer}
+.bar button[aria-pressed=true]{background:#fff;color:var(--sea)}
+.bar button:focus-visible{outline:3px solid #ff5c8a;outline-offset:2px}
+.stage{background:#f3f6fa;overflow:auto;border-bottom:1px solid var(--line)}
+#svg{display:block;min-width:1100px;width:100%;height:auto}
+#svg a{cursor:pointer}#svg a:hover .card{stroke-width:2.5}
+.key{color:#33506e;font-size:13px;padding:8px 24px 14px;background:#f3f6fa;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
+.key i{display:inline-block;width:26px;height:4px;border-radius:2px;vertical-align:3px;margin-right:6px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto;max-height:520px}
+main{padding:10px 24px 40px;max-width:1400px}
+h2{font-size:24px;margin:26px 0 12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
+.f{border-left:4px solid var(--line);padding:2px 0 2px 12px}.f b{display:block}
+.f.warn{border-color:#ff5c8a}.f.ok{border-color:#19c98f}
+.sv{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+footer{color:var(--mute);font-size:12px;padding:0 24px 30px}
+svg text{font-family:"Segoe UI",system-ui,sans-serif}
+.halo{paint-order:stroke;stroke:#f3f6fa;stroke-width:4px;stroke-linejoin:round}.halo2{paint-order:stroke;stroke:#fbfcfd;stroke-width:5px;stroke-linejoin:round}
+@media(prefers-reduced-motion:no-preference){svg [data-d]{transition:opacity .2s}}
+</style></head><body>
+<header><h1 id="ttl"></h1><p id="sub"></p><div class="bar" id="bar"></div></header>
+<div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network overview"></svg></div>
+<div class="key" id="key"></div>
+<main><h2>Checks</h2><div class="grid" id="finds"></div>
+<h2>VMkernel networks</h2><div class="scroll"><table><thead><tr><th>Domain</th><th>Cluster</th><th>Service</th><th>VDS / switch</th><th>Port group</th><th>VLAN</th><th>Subnet</th><th>MTU</th><th>Hosts</th></tr></thead><tbody id="nets"></tbody></table></div>
+<h2>Switches</h2><div class="scroll"><table><thead><tr><th>Switch</th><th>Site</th><th>Platform</th><th>Mgmt address</th><th>Ports</th><th>Domains</th><th>Clusters</th></tr></thead><tbody id="sws"></tbody></table></div></main>
+<footer id="foot"></footer>
+<script>
+{
+const M=__MODEL__;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
+document.getElementById('ttl').textContent=M.title;
+document.getElementById('sub').textContent=`${M.subtitle} · generated ${M.generated}`;
+document.getElementById('foot').textContent=`New-VcfNetworkOverview ${M.version} · Valentin Collin`;
+const o=[];const tint=['#e6f0fb','#f1e8fb','#e5f5ee','#fcefe2'],edge=['#3b78c4','#8a4fd0','#2f9a6c','#c9792e'];
+arr(M.sites).forEach(s=>o.push(`<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="14" fill="${tint[s.i%4]}" stroke="${edge[s.i%4]}" stroke-dasharray="6 4"/><text x="${s.x+14}" y="${s.bottom?s.y+s.h-10:s.y+20}" fill="${edge[s.i%4]}" font-size="14" font-weight="700">${esc(s.name)}</text>`));
+arr(M.domains).forEach(d=>o.push(`<rect data-d="${esc(d.name)}" x="${d.x}" y="${d.y}" width="${d.w}" height="${d.h}" rx="14" fill="#ffffff" fill-opacity=".6" stroke="#6f8aa6" stroke-width="1.5"/>`));
+arr(M.links).forEach(l=>{const my=(l.y1+l.y2)/2;
+ o.push(`<g data-d="${esc(l.dom)}"><path d="M${l.x1},${l.y1} C${l.x1},${my} ${l.x2},${my} ${l.x2},${l.y2}" fill="none" stroke="${esc(l.c)}" stroke-width="${l.w}" stroke-opacity=".85"><title>${esc(l.tip)}</title></path><text class="halo" x="${l.lx}" y="${l.ly}" text-anchor="middle" fill="#0a2540" font-size="11.5" font-weight="600">${esc(l.label)}${l.down?`<tspan fill="#c0264f"> · ${l.down} down</tspan>`:''}</text></g>`)});
+arr(M.domains).forEach(d=>o.push(`<g data-d="${esc(d.name)}" class="dh"><text class="halo2" x="${d.x+18}" y="${d.y+24}" fill="#0a2540" font-size="17" font-weight="700">${esc(d.name)}</text><text class="halo2" x="${d.x+18}" y="${d.y+41}" fill="#4b6178" font-size="11.5">${esc(d.info)}</text></g>`));
+arr(M.switches).forEach(s=>o.push(`<g data-d="${esc(s.doms)}"><title>${esc(s.tip)}</title><rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="#0a2540"/><text x="${s.x+12}" y="${s.y+24}" fill="#fff" font-size="14" font-weight="700">${esc(s.name)}</text><text x="${s.x+12}" y="${s.y+43}" fill="#9cb3c9" font-size="11.5">${esc(s.info)}</text></g>`));
+arr(M.clusters).forEach(c=>{
+ let g=`<rect class="card" x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" rx="10" fill="#ffffff" stroke="#0a2540" stroke-width="1.5"/><text x="${c.x+14}" y="${c.y+24}" fill="#0a2540" font-size="16" font-weight="700">${esc(c.name)}${c.href?' <tspan fill="#0b62c4" font-size="11" font-weight="600">LLD ›</tspan>':''}</text><text x="${c.x+14}" y="${c.y+44}" fill="#33506e" font-size="12.5">${esc(c.line2)}</text><text x="${c.x+14}" y="${c.y+62}" fill="#33506e" font-size="12.5">${esc(c.line3)}</text>`;
+ arr(c.svcs).forEach(v=>{g+=`<g><title>${esc(v.tip)}</title><rect x="${c.x+12}" y="${v.y}" width="5" height="16" rx="2" fill="${esc(v.c)}"/><text x="${c.x+24}" y="${v.y+12.5}" font-size="12" fill="#0a2540"><tspan fill="${esc(v.c)}" font-weight="700">${esc(v.label)}</tspan> ${esc(v.text)}</text></g>`});
+ arr(c.warns).forEach(w=>{g+=`<text x="${c.x+14}" y="${w.y+12}" fill="#c0264f" font-size="11.5" font-weight="600">⚠ ${esc(w.text)}</text>`});
+ o.push(`<g data-d="${esc(c.dom)}">${c.href?`<a href="${esc(c.href)}" target="_blank"><title>Open the LLD of ${esc(c.name)}</title>${g}</a>`:g}</g>`)});
+const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.style.maxWidth=Math.max(M.W,1100)+'px';svg.innerHTML=o.join('');
+const doms=arr(M.domains).map(d=>d.name),bar=document.getElementById('bar');let focus=null;
+if(doms.length>1){bar.innerHTML=doms.map(d=>`<button data-k="${esc(d)}" aria-pressed="false">${esc(d)}</button>`).join('');
+ bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
+  bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));
+  svg.querySelectorAll('[data-d]').forEach(el=>{el.style.opacity=!focus||el.dataset.d.split('|').includes(focus)?1:.12})})}
+document.getElementById('key').innerHTML='<span>Line = links between a cluster and a switch: "8 × 25G" = 8 vmnics at 25G · color = speed · width = speed and number of links</span>'+arr(M.speeds).map(s=>`<span><i style="background:${esc(s.c)}"></i>${esc(s.l)}</span>`).join('')+arr(M.services).map(s=>`<span><b class="sv" style="background:${esc(s.c)}"></b>${esc(s.l)}</span>`).join('');
+document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
+const rows=(id,a)=>document.getElementById(id).innerHTML=arr(a).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+rows('nets',M.networks);rows('sws',M.switchTable);
+}
+</script></body></html>
+'@
+
+#endregion
+
+#region --- Input ---
+
+$InputPath = $InputPath.TrimEnd('\', '/')
+if (-not $InputPath) { $InputPath = "." }
+$sources = [System.Collections.Generic.List[object]]::new()
+$manifest = @()
+if (Test-Path -Path $InputPath -PathType Container) {
+    $rootFolder = (Resolve-Path $InputPath).Path.TrimEnd('\', '/')
+    $manifestPath = Join-Path $rootFolder "domains.csv"
+    if (Test-Path -Path $manifestPath -PathType Leaf) {
+        $manifest = @(Import-DelimitedFile $manifestPath)
+        Write-Log "Domain list read from $manifestPath ($($manifest.Count) domain(s))"
+    }
+    $found = @(Get-ChildItem -Path $rootFolder -Filter "*-Uplinks.csv" -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)
+    foreach ($dirGroup in @($found | Group-Object DirectoryName | Sort-Object Name)) {
+        $latest = $dirGroup.Group | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $prefix = $latest.FullName -replace '-Uplinks\.csv$', ''
+        $folder = $latest.DirectoryName.TrimEnd('\', '/')
+        $isRoot = ($folder -eq $rootFolder)
+        $folderLeaf = Split-Path -Path $folder -Leaf
+        $m = $manifest | Where-Object { $_.Folder -eq $folderLeaf -or (-not $isRoot -and $_.Domain -eq $folderLeaf) } | Select-Object -First 1
+        $name = if ($m) { $m.Domain } elseif ($isRoot) { Split-Path -Path $prefix -Leaf } else { $folderLeaf }
+        $sources.Add([PSCustomObject]@{
+            Name = $name; Type = $(if ($m) { "$($m.Type)" } else { "" }); VCenter = $(if ($m) { "$($m.VCenter)" } else { "" })
+            Version = $(if ($m) { "$($m.Version)" } else { "" }); Folder = $folder; Prefix = $prefix; IsRoot = $isRoot
+        })
+    }
+} else {
+    $prefix = $InputPath -replace '-(Uplinks|VMkernel|PortGroups)\.csv$', ''
+    if (-not (Test-Path -Path "$prefix-Uplinks.csv" -PathType Leaf)) {
+        Write-Log "Report not found: $prefix-Uplinks.csv" "ERROR"
+        exit 1
+    }
+    $full = (Resolve-Path "$prefix-Uplinks.csv").Path -replace '-Uplinks\.csv$', ''
+    $rootFolder = Split-Path -Path $full -Parent
+    $sources.Add([PSCustomObject]@{ Name = (Split-Path -Path $full -Leaf); Type = ""; VCenter = ""; Version = ""; Folder = $rootFolder; Prefix = $full; IsRoot = $true })
+}
+if ($DomainName) {
+    $kept = @($sources | Where-Object { $d = $_.Name; @($DomainName | Where-Object { $d -like $_ }).Count -gt 0 })
+    $sources = [System.Collections.Generic.List[object]]::new(); foreach ($k in $kept) { $sources.Add($k) }
+}
+if ($sources.Count -eq 0) {
+    Write-Log "No *-Uplinks.csv report found in $InputPath (or its subfolders)$(if ($DomainName) { ' for -DomainName ' + ($DomainName -join ', ') })." "ERROR"
+    exit 1
+}
+if (-not $OutputFolder) { $OutputFolder = $rootFolder }
+if (-not (Test-Path -Path $OutputFolder)) { New-Item -ItemType Directory -Path $OutputFolder -Force | Out-Null }
+$OutputFolder = (Resolve-Path $OutputFolder).Path.TrimEnd('\', '/')
+
+$allUplinks = [System.Collections.Generic.List[object]]::new()
+$allVmks = [System.Collections.Generic.List[object]]::new()
+foreach ($src in $sources) {
+    $upFile = "$($src.Prefix)-Uplinks.csv"; $vmkFile = "$($src.Prefix)-VMkernel.csv"
+    $ups = Import-DelimitedFile $upFile
+    $vks = if (Test-Path -Path $vmkFile -PathType Leaf) { Import-DelimitedFile $vmkFile } else { @() }
+    foreach ($r in $ups) { $r | Add-Member -NotePropertyName OvDomain -NotePropertyValue $src.Name -Force; $allUplinks.Add($r) }
+    foreach ($r in $vks) { $r | Add-Member -NotePropertyName OvDomain -NotePropertyValue $src.Name -Force; $allVmks.Add($r) }
+    Write-Log "Domain $($src.Name): $(@($ups | ForEach-Object { $_.Cluster } | Sort-Object -Unique).Count) cluster(s), $($ups.Count) vmnic(s), $($vks.Count) VMkernel adapter(s) from $upFile"
+}
+
+$script:siteRows = @()
+if ($SiteMap) {
+    if (-not (Test-Path -Path $SiteMap -PathType Leaf)) {
+        Write-Log "Site map not found: $SiteMap" "ERROR"
+        exit 1
+    }
+    $script:siteRows = @(Import-DelimitedFile $SiteMap | Where-Object { $_.Name -and $_.Site })
+    Write-Log "$($script:siteRows.Count) site mapping rule(s) loaded from $SiteMap"
+}
+
+#endregion
+
+#region --- Sites (same for every view) ---
+
+$switchNames = @($allUplinks | Where-Object { $_.NeighborSwitch } | ForEach-Object { Get-SwitchName $_.NeighborSwitch } | Sort-Object -Unique)
+$autoSite = if ($NoSiteAutoDetect) { @{} } else { Get-AutoSiteGlobal $allUplinks $switchNames }
+$switchSite = @{}
+$siteSources = @{}
+foreach ($sn in $switchNames) {
+    $site = Get-MappedSite @($sn); $srcText = "site map"
+    if (-not $site -and $SiteRegex) {
+        $m = [regex]::Match($sn, $SiteRegex)
+        if ($m.Success) { $site = if ($m.Groups.Count -gt 1) { $m.Groups[1].Value } else { $m.Value } }
+        $srcText = "switch name regex"
+    }
+    if (-not $site -and $autoSite.ContainsKey($sn)) { $site = $autoSite[$sn]; $srcText = "switch names, automatic" }
+    $switchSite[$sn] = "$site"
+    if ($site) { $siteSources[$srcText] = $true }
+}
+$hostSite = @{}
+foreach ($hostGroup in @($allUplinks | Group-Object VMHost)) {
+    $hn = $hostGroup.Name
+    $site = Get-MappedSite @($hn, ($hn -split '\.')[0])
+    if (-not $site) { $site = Get-Majority @($hostGroup.Group | Where-Object { $_.NeighborSwitch } | ForEach-Object { $switchSite[(Get-SwitchName $_.NeighborSwitch)] }) }
+    if (-not $site) { $site = Get-Majority @($hostGroup.Group | ForEach-Object { $_.VsanFaultDomain }); if ($site) { $siteSources["vSAN fault domain"] = $true } }
+    $hostSite[$hn] = "$site"
+}
+foreach ($sn in $switchNames) {
+    if (-not $switchSite[$sn]) {
+        $switchSite[$sn] = Get-Majority @($allUplinks | Where-Object { $_.NeighborSwitch -and (Get-SwitchName $_.NeighborSwitch) -eq $sn } | ForEach-Object { $hostSite[$_.VMHost] })
+    }
+}
+$allSites = @($switchNames | ForEach-Object { $switchSite[$_] } | Where-Object { $_ } | Sort-Object -Unique)
+Write-Log "Sites: $(if ($allSites.Count) { "$($allSites -join ', ') (from $(@($siteSources.Keys) -join ', '))" } else { 'none identified (one site)' })"
+
+#endregion
+
+#region --- Cluster and switch summaries ---
+
+$clusterInfo = [System.Collections.Generic.List[object]]::new()
+foreach ($src in $sources) {
+    $domUplinks = @($allUplinks | Where-Object { $_.OvDomain -eq $src.Name })
+    $domVmks = @($allVmks | Where-Object { $_.OvDomain -eq $src.Name })
+    foreach ($clName in @($domUplinks | ForEach-Object { $_.Cluster } | Sort-Object -Unique)) {
+        $cu = @($domUplinks | Where-Object { $_.Cluster -eq $clName })
+        $cv = @($domVmks | Where-Object { $_.Cluster -eq $clName })
+        $clHosts = @($cu | ForEach-Object { $_.VMHost } | Sort-Object -Unique)
+
+        # Hosts per site
+        $perSite = [ordered]@{}
+        foreach ($hn in $clHosts) { $sk = $hostSite[$hn]; if (-not $perSite.Contains($sk)) { $perSite[$sk] = 0 }; $perSite[$sk]++ }
+        $siteText = if ($perSite.Count -gt 1) { " · " + ((@($perSite.Keys) | ForEach-Object { "$(if ($_) { $_ } else { 'no site' }): $($perSite[$_])" }) -join ' · ') } elseif ($perSite.Count -eq 1 -and @($perSite.Keys)[0]) { " · site $(@($perSite.Keys)[0])" } else { "" }
+        $fds = @($cu | ForEach-Object { $_.VsanFaultDomain } | Where-Object { $_ } | Sort-Object -Unique)
+        $fdText = if ($fds.Count -gt 1 -and $perSite.Count -lt 2) { " · FD $($fds -join '/')" } else { "" }
+
+        # vmnics per host ("4 x 10G"), most common layout
+        $nicSigs = foreach ($hn in $clHosts) {
+            $hostNics = @($cu | Where-Object { $_.VMHost -eq $hn -and $_.Vmnic -notlike 'vusb*' })
+            (@($hostNics | Group-Object { [int]$_.SpeedMb } | Sort-Object { [int]$_.Name } -Descending | ForEach-Object { "$($_.Count) × $(Get-SpeedText ([int]$_.Name))" }) -join ' + ')
+        }
+        $nicText = Get-Majority @($nicSigs)
+        if (@($nicSigs | Sort-Object -Unique).Count -gt 1) { $nicText += " (varies)" }
+        $vdsNames = @($cu | Where-Object { $_.SwitchType -eq 'VDS' -and $_.Switch } | ForEach-Object { $_.Switch } | Sort-Object -Unique)
+        $vssCount = @($cu | Where-Object { $_.SwitchType -ne 'VDS' -and $_.Switch } | ForEach-Object { $_.Switch } | Sort-Object -Unique).Count
+
+        # Neighbor switches per VDS, for the checks
+        $vdsSwitches = @{}
+        foreach ($vds in $vdsNames) {
+            $vdsSwitches[$vds] = @($cu | Where-Object { $_.Switch -eq $vds -and $_.NeighborSwitch } | ForEach-Object { Get-SwitchName $_.NeighborSwitch } | Sort-Object -Unique)
+        }
+
+        # VMkernel networks
+        $bmcKeys = @{}
+        foreach ($hg in @($cu | Group-Object { "$($_.VMHost)|$($_.Switch)" })) {
+            if (@($hg.Group | Where-Object { $_.Vmnic -notlike 'vusb*' }).Count -eq 0) { $bmcKeys[$hg.Name] = $true }
+        }
+        $svcRows = foreach ($v in $cv) {
+            $cats = Get-VmkCategory $v ($bmcKeys.ContainsKey("$($v.VMHost)|$($v.Switch)"))
+            if ($cats[0] -eq 'local') { continue }
+            [PSCustomObject]@{ Cat = $cats[0]; Cats = ($cats -join ','); Vlan = "$($v.Vlan)"; Subnet = (Get-SubnetText $v); Mtu = "$($v.Mtu)"; Switch = "$($v.Switch)"; PortGroup = "$($v.PortGroup)"; VMHost = $v.VMHost; Vmk = $v.Vmk }
+        }
+        $services = [System.Collections.Generic.List[object]]::new()
+        foreach ($sg in @($svcRows | Where-Object { $_ } | Group-Object { "$($_.Cats)|$($_.Vlan)|$($_.Subnet)|$($_.Mtu)|$($_.Switch)" } | Sort-Object { $CatOrder.IndexOf($_.Group[0].Cat) }, { $_.Group[0].Vlan })) {
+            $first = $sg.Group[0]
+            $hostCount = @($sg.Group | ForEach-Object { $_.VMHost } | Sort-Object -Unique).Count
+            $pgs = @($sg.Group | ForEach-Object { if ($_.PortGroup.StartsWith('(port ')) { 'distributed port' } else { $_.PortGroup } } | Sort-Object -Unique)
+            $label = (@($first.Cats -split ',') | ForEach-Object { $Categories[$_].Label }) -join ' + '
+            $vmkNames = @($sg.Group | ForEach-Object { $_.Vmk } | Sort-Object -Unique)
+            $services.Add([PSCustomObject]@{
+                Cat = $first.Cat; Label = $label; Vlan = $first.Vlan; Subnet = $first.Subnet; Mtu = $first.Mtu; Switch = $first.Switch
+                PortGroups = ($pgs -join ', '); Hosts = $hostCount; Vmks = ($vmkNames -join ', ')
+            })
+        }
+
+        # Links to the neighbor switches
+        $links = [ordered]@{}
+        foreach ($lg in @($cu | Where-Object { $_.NeighborSwitch } | Group-Object { Get-SwitchName $_.NeighborSwitch } | Sort-Object Name)) {
+            $up = @($lg.Group | Where-Object { "$($_.LinkUp)" -eq 'True' -and [int]$_.SpeedMb -gt 0 })
+            $bySpeed = @($up | Group-Object { [int]$_.SpeedMb } | Sort-Object { [int]$_.Name } -Descending)
+            $top = if ($bySpeed.Count) { [int]$bySpeed[0].Name } else { 0 }
+            $links[$lg.Name] = [PSCustomObject]@{
+                Count = $lg.Count; Down = $lg.Count - $up.Count; TopSpeed = $top
+                Label = $(if ($bySpeed.Count) { (@($bySpeed | ForEach-Object { "$($_.Count) × $(Get-SpeedText ([int]$_.Name))" }) -join ' + ') } else { "$($lg.Count) × down" })
+                Hosts = @($lg.Group | ForEach-Object { $_.VMHost } | Sort-Object -Unique).Count
+                Ports = @($lg.Group | ForEach-Object { $_.NeighborPort } | Where-Object { $_ } | Sort-Object -Unique)
+            }
+        }
+        $noNb = @($cu | Where-Object { "$($_.LinkUp)" -eq 'True' -and -not $_.NeighborSwitch -and $_.Vmnic -notlike 'vusb*' -and $_.SwitchType -eq 'VDS' }).Count
+        $unkVmks = @($svcRows | Where-Object { $_ -and $_.Cat -eq 'unk' })
+
+        $safeCluster = $clName -replace '[\\/:*?"<>|]', '_'
+        $lld = "$($src.Prefix)-$safeCluster-LLD.html"
+        $clusterInfo.Add([PSCustomObject]@{
+            Domain = $src.Name; Name = $clName; Hosts = $clHosts.Count; PerSite = $perSite
+            Line2 = "$($clHosts.Count) host(s)$siteText$fdText"
+            Line3 = "$nicText per host · $($vdsNames.Count) VDS$(if ($vssCount) { " + $vssCount vSS" })"
+            VdsNames = $vdsNames; VdsSwitches = $vdsSwitches; Services = $services.ToArray(); Links = $links
+            NoNeighbor = $noNb; Unknown = $unkVmks
+            Lld = $(if (Test-Path -Path $lld -PathType Leaf) { (Resolve-Path $lld).Path } else { "" })
+        })
+    }
+}
+
+$switchInfo = @{}
+foreach ($sn in $switchNames) {
+    $rows = @($allUplinks | Where-Object { $_.NeighborSwitch -and (Get-SwitchName $_.NeighborSwitch) -eq $sn })
+    $ex = $rows | Where-Object { $_.CdpPlatform -or $_.NeighborMgmtAddress } | Select-Object -First 1
+    if (-not $ex) { $ex = $rows[0] }
+    $switchInfo[$sn] = [PSCustomObject]@{
+        Platform = "$($ex.CdpPlatform)"; Mgmt = "$($ex.NeighborMgmtAddress)"; Mtu = "$($ex.CdpMtu)"; Source = "$($ex.NeighborSource)"
+        Ports = @($rows | ForEach-Object { $_.NeighborPort } | Where-Object { $_ } | Sort-Object -Unique).Count
+    }
+}
+
+#endregion
+
+#region --- View builder ---
+
+function New-OverviewModel {
+    param([object[]]$Doms, [string]$ViewTitle, [string]$Subtitle, [string]$PageFolder)
+
+    $domNames = @($Doms | ForEach-Object { $_.Name })
+    $cls = @($clusterInfo | Where-Object { $domNames -contains $_.Domain })
+    $viewSwitches = @($cls | ForEach-Object { @($_.Links.Keys) } | Sort-Object -Unique)
+
+    # Domains and cluster cards, left to right
+    $domainBoxes = [System.Collections.Generic.List[object]]::new()
+    $cards = [System.Collections.Generic.List[object]]::new()
+    $cx = 0
+    $cardH = @{}
+    foreach ($c in $cls) {
+        $nSvc = [math]::Min(@($c.Services).Count, $OV_MAX_SVC) + $(if (@($c.Services).Count -gt $OV_MAX_SVC) { 1 } else { 0 })
+        $nWarn = @(@($c.Unknown).Count, $c.NoNeighbor, @($c.VdsSwitches.Keys | Where-Object { @($c.VdsSwitches[$_]).Count -eq 1 }).Count | Where-Object { $_ -gt 0 }).Count
+        $cardH["$($c.Domain)|$($c.Name)"] = 76 + $nSvc * $OV_SVC_H + $nWarn * 18 + 8
+    }
+    $maxCardH = ($cardH.Values | Measure-Object -Maximum).Maximum
+    if (-not $maxCardH) { $maxCardH = 120 }
+    $domTop = 70 + $OV_SW_H + $OV_LINKS_H
+    foreach ($d in $Doms) {
+        $dc = @($cls | Where-Object { $_.Domain -eq $d.Name })
+        $n = [math]::Max(1, $dc.Count)
+        $dw = 2 * $OV_DOM_PAD + $n * $OV_CARD_W + ($n - 1) * $OV_CARD_G
+        $info = (@($d.Type, $(if ($d.VCenter) { "vCenter $($d.VCenter)" }), $d.Version) | Where-Object { $_ }) -join ' · '
+        $domainBoxes.Add([ordered]@{ name = $d.Name; info = $info; x = $cx; y = $domTop; w = $dw; h = $OV_DOM_HDR + $maxCardH + $OV_DOM_PAD })
+        $kx = $cx + $OV_DOM_PAD
+        foreach ($c in $dc) {
+            $cards.Add([ordered]@{ key = "$($c.Domain)|$($c.Name)"; c = $c; x = $kx; y = $domTop + $OV_DOM_HDR; w = $OV_CARD_W; h = $cardH["$($c.Domain)|$($c.Name)"] })
+            $kx += $OV_CARD_W + $OV_CARD_G
+        }
+        $cx += $dw + $OV_DOM_G
+    }
+    $domsW = [math]::Max(0, $cx - $OV_DOM_G)
+    $domBottom = $domTop + $OV_DOM_HDR + $maxCardH + $OV_DOM_PAD
+
+    # Switch rows: with two sites, the second one below the domains
+    $viewSites = @($viewSwitches | ForEach-Object { $switchSite[$_] } | Where-Object { $_ } | Sort-Object -Unique)
+    $twoSites = ($viewSites.Count -eq 2)
+    $bary = @{}
+    foreach ($sn in $viewSwitches) {
+        $sum = 0; $wsum = 0
+        foreach ($k in $cards) { if ($k.c.Links.Contains($sn)) { $wgt = $k.c.Links[$sn].Count; $sum += ($k.x + $k.w / 2) * $wgt; $wsum += $wgt } }
+        $bary[$sn] = if ($wsum) { $sum / $wsum } else { 0 }
+    }
+    $rowsDef = if ($twoSites) { @(@{ bottom = $false; sites = @($viewSites[0], '') }, @{ bottom = $true; sites = @($viewSites[1]) }) } else { @(@{ bottom = $false; sites = @($viewSites + '') }) }
+    $swBoxes = [System.Collections.Generic.List[object]]::new()
+    $siteBoxes = [System.Collections.Generic.List[object]]::new()
+    $rowWidths = @()
+    $rowItems = @()
+    foreach ($rd in $rowsDef) {
+        $groups = foreach ($s in $rd.sites) {
+            $members = @($viewSwitches | Where-Object { $switchSite[$_] -eq $s } | Sort-Object { $bary[$_] }, { $_ })
+            if ($members.Count) { [PSCustomObject]@{ Site = $s; Members = $members; B = (($members | ForEach-Object { $bary[$_] } | Measure-Object -Average).Average) } }
+        }
+        $groups = @($groups | Sort-Object B)
+        $w = 0
+        foreach ($g in $groups) { $w += $g.Members.Count * $OV_SW_W + ($g.Members.Count - 1) * $OV_SW_G }
+        $w += [math]::Max(0, $groups.Count - 1) * $OV_SITE_G
+        $rowWidths += $w
+        $rowItems += , @{ def = $rd; groups = $groups; w = $w }
+    }
+    $contentW = [math]::Max([double]$domsW, [double]((($rowWidths + 0) | Measure-Object -Maximum).Maximum))
+    $diagW = $contentW + 2 * $OV_MARGIN + 30
+    $shiftDom = $OV_MARGIN + 15 + ($contentW - $domsW) / 2
+    foreach ($d in $domainBoxes) { $d.x += $shiftDom }
+    foreach ($k in $cards) { $k.x += $shiftDom }
+    $bottomRowY = $domBottom + $OV_LINKS_H
+    $siteIdx = 0
+    $siteColor = @{}
+    foreach ($s in $viewSites) { $siteColor[$s] = $siteIdx; $siteIdx++ }
+    foreach ($ri in $rowItems) {
+        $x = $OV_MARGIN + 15 + ($contentW - $ri.w) / 2
+        $y = if ($ri.def.bottom) { $bottomRowY } else { 70 }
+        foreach ($g in $ri.groups) {
+            $gx = $x
+            foreach ($sn in $g.Members) {
+                $si = $switchInfo[$sn]
+                $domsOf = @($cls | Where-Object { $_.Links.Contains($sn) } | ForEach-Object { $_.Domain } | Sort-Object -Unique)
+                $swBoxes.Add([ordered]@{
+                    name = $sn; x = $x; y = $y; w = $OV_SW_W; h = $OV_SW_H; bottom = $ri.def.bottom; doms = ($domsOf -join '|')
+                    info = ((@($si.Platform, $si.Mgmt, $(if ($si.Mtu) { "MTU $($si.Mtu)" })) | Where-Object { $_ }) -join ' · ')
+                    tip = "$sn$(if ($g.Site) { " · site $($g.Site)" })`n$($si.Ports) port(s) to ESXi hosts · $($si.Source)`nDomains: $($domsOf -join ', ')"
+                })
+                $x += $OV_SW_W + $OV_SW_G
+            }
+            $x += $OV_SITE_G - $OV_SW_G
+            $label = if ($g.Site) { "Site $($g.Site)" } else { "Site not identified" }
+            $siteBoxes.Add([ordered]@{
+                name = $label; i = $(if ($g.Site) { $siteColor[$g.Site] } else { 3 }); bottom = $ri.def.bottom
+                x = $gx - 14; y = $(if ($ri.def.bottom) { $y - 14 } else { $y - 30 }); w = ($x - $OV_SITE_G) - $gx + 28; h = $OV_SW_H + 44
+            })
+        }
+    }
+    $diagH = if ($twoSites) { $bottomRowY + $OV_SW_H + 50 } else { $domBottom + 40 }
+
+    # Links, with spread anchors on the cards and the switches
+    $swOf = @{}; foreach ($s in $swBoxes) { $swOf[$s.name] = $s }
+    $anchorCard = @{}; $anchorSw = @{}
+    foreach ($k in $cards) {
+        foreach ($side in @($false, $true)) {
+            $targets = @(@($k.c.Links.Keys) | Where-Object { $swOf.ContainsKey($_) -and $swOf[$_].bottom -eq $side } | Sort-Object { $swOf[$_].x })
+            for ($i = 0; $i -lt $targets.Count; $i++) { $anchorCard["$($k.key)>$($targets[$i])"] = $k.x + 24 + ($k.w - 48) * ($i + 0.5) / $targets.Count }
+        }
+    }
+    foreach ($s in $swBoxes) {
+        $from = @($cards | Where-Object { $_.c.Links.Contains($s.name) } | Sort-Object { $anchorCard["$($_.key)>$($s.name)"] })
+        for ($i = 0; $i -lt $from.Count; $i++) { $anchorSw["$($from[$i].key)>$($s.name)"] = $s.x + 16 + ($s.w - 32) * ($i + 0.5) / $from.Count }
+    }
+    $linkObjs = [System.Collections.Generic.List[object]]::new()
+    $speedsUsed = @{}
+    foreach ($k in $cards) {
+        $j = 0
+        foreach ($sn in @(@($k.c.Links.Keys) | Sort-Object { $swOf[$_].x })) {
+            if (-not $swOf.ContainsKey($sn)) { continue }
+            $lk = $k.c.Links[$sn]; $s = $swOf[$sn]
+            $cls2 = Get-SpeedClass $lk.TopSpeed
+            $speedsUsed[$cls2.Key] = $cls2
+            $wid = [math]::Round([math]::Min(7, 1.2 + [math]::Log10([math]::Max($lk.TopSpeed, 100) / 100) * 0.9 + [math]::Log($lk.Count, 2) * 0.55), 2)
+            $ax = $anchorCard["$($k.key)>$sn"]; $bx = $anchorSw["$($k.key)>$sn"]
+            if ($s.bottom) { $y1 = $k.y + $k.h; $y2 = $s.y; $ly = $domBottom + 18 + ($j % 2) * 14 } else { $y1 = $k.y; $y2 = $s.y + $s.h; $ly = $domTop - 10 - ($j % 2) * 14 }
+            $linkObjs.Add([ordered]@{
+                dom = $k.c.Domain; x1 = [math]::Round($ax, 1); y1 = $y1; x2 = [math]::Round($bx, 1); y2 = $y2; c = $cls2.Color; w = $wid
+                label = $lk.Label; down = $lk.Down; lx = [math]::Round($ax, 1); ly = $ly
+                tip = "$($k.c.Name) ($($k.c.Domain)) <-> $sn`n$($lk.Count) vmnic(s) from $($lk.Hosts) host(s): $($lk.Label)$(if ($lk.Down) { ", $($lk.Down) down" })`nPorts: $(($lk.Ports | Select-Object -First 12) -join ', ')$(if ($lk.Ports.Count -gt 12) { ' ...' })"
+            })
+            $j++
+        }
+    }
+
+    # Card content
+    $cardObjs = [System.Collections.Generic.List[object]]::new()
+    foreach ($k in $cards) {
+        $c = $k.c
+        $svcs = [System.Collections.Generic.List[object]]::new()
+        $sy = $k.y + 72
+        $shown = @($c.Services | Select-Object -First $OV_MAX_SVC)
+        foreach ($v in $shown) {
+            $vlanText = if ($v.Vlan -in @('None', 'VLAN 0', '0')) { 'no VLAN' } else { $v.Vlan }
+            $parts = @($vlanText, $v.Subnet, $(if ($v.Mtu) { "MTU $($v.Mtu)" })) | Where-Object { $_ }
+            $partial = if ($v.Hosts -lt $c.Hosts) { " ($($v.Hosts)/$($c.Hosts))" } else { "" }
+            $svcs.Add([ordered]@{ y = $sy; c = $Categories[$v.Cat].Color; label = $v.Label; text = (($parts -join ' · ') + $partial)
+                tip = "$($v.Label) · $($v.Vmks) on $($v.Hosts) host(s)`n$($v.Switch) · $($v.PortGroups)`n$($parts -join ' · ')" })
+            $sy += $OV_SVC_H
+        }
+        if (@($c.Services).Count -gt $OV_MAX_SVC) {
+            $svcs.Add([ordered]@{ y = $sy; c = '#9aa8b6'; label = "+$(@($c.Services).Count - $OV_MAX_SVC) more"; text = "see the LLD"; tip = "" })
+            $sy += $OV_SVC_H
+        }
+        $warns = [System.Collections.Generic.List[object]]::new()
+        $oneSw = @($c.VdsSwitches.Keys | Where-Object { @($c.VdsSwitches[$_]).Count -eq 1 })
+        if ($oneSw.Count) { $warns.Add([ordered]@{ y = $sy; text = "$($oneSw.Count) VDS cabled to one switch" }); $sy += 18 }
+        if (@($c.Unknown).Count) { $warns.Add([ordered]@{ y = $sy; text = "$(@($c.Unknown).Count) VMkernel adapter(s) without service" }); $sy += 18 }
+        if ($c.NoNeighbor) { $warns.Add([ordered]@{ y = $sy; text = "$($c.NoNeighbor) vmnic(s) up without CDP/LLDP neighbor" }); $sy += 18 }
+        $cardObjs.Add([ordered]@{
+            name = $c.Name; dom = $c.Domain; x = $k.x; y = $k.y; w = $k.w; h = $k.h; line2 = $c.Line2; line3 = $c.Line3
+            href = $(if ($c.Lld) { Get-RelativeLink $PageFolder $c.Lld } else { "" }); svcs = $svcs.ToArray(); warns = $warns.ToArray()
+        })
+    }
+
+    #region Checks
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $oneSwitch = @($cls | ForEach-Object { $c = $_; @($c.VdsSwitches.Keys | Where-Object { @($c.VdsSwitches[$_]).Count -eq 1 } | ForEach-Object { "$($c.Domain) / $($c.Name) / $_ -> $(@($c.VdsSwitches[$_])[0])" }) })
+    if ($oneSwitch.Count) { $findings.Add([ordered]@{ level = 'warn'; title = "$($oneSwitch.Count) VDS cabled to one switch"; text = "$($oneSwitch -join '; '). A failure or an upgrade of that switch cuts the VDS." }) }
+    else { $findings.Add([ordered]@{ level = 'ok'; title = 'Switch redundancy OK'; text = 'Every VDS with CDP/LLDP neighbors reaches at least two switches.' }) }
+
+    # Same VLAN with two subnets on one physical switch
+    $vlanUse = @{}
+    foreach ($c in $cls) {
+        foreach ($v in $c.Services) {
+            if ($v.Vlan -notmatch '^VLAN (\d+)$' -or -not $v.Subnet -or $v.Subnet -in @('DHCP', 'link-local')) { continue }
+            foreach ($sn in @($c.VdsSwitches[$v.Switch])) {
+                if (-not $sn) { continue }
+                $key = "$sn|$($v.Vlan)"
+                if (-not $vlanUse.ContainsKey($key)) { $vlanUse[$key] = @{} }
+                $vlanUse[$key][$v.Subnet] = "$($v.Subnet) ($($c.Domain) $($c.Name) $($v.Label))"
+            }
+        }
+    }
+    $vlanClash = @($vlanUse.Keys | Sort-Object | Where-Object { $vlanUse[$_].Count -gt 1 } | ForEach-Object { $p = $_ -split '\|'; "$($p[1]) on $($p[0]): $(@($vlanUse[$_].Values | Sort-Object) -join ' / ')" })
+    if ($vlanClash.Count) { $findings.Add([ordered]@{ level = 'warn'; title = "$($vlanClash.Count) VLAN(s) with two subnets on one switch"; text = "$($vlanClash -join '; '). Same broadcast domain for two subnets: check that this is intended." }) }
+
+    # MTU differences per service
+    $mtuDiff = foreach ($cat in @('vmotion', 'vsan', 'tep')) {
+        $vals = @($cls | ForEach-Object { $c = $_; $c.Services | Where-Object { $_.Cat -eq $cat -and $_.Mtu } | ForEach-Object { [PSCustomObject]@{ Mtu = $_.Mtu; Where = "$($c.Domain) $($c.Name)" } } })
+        $byMtu = @($vals | Group-Object Mtu | Sort-Object { [int]$_.Name })
+        if ($byMtu.Count -gt 1) { "$($Categories[$cat].Label): " + ((@($byMtu | ForEach-Object { "MTU $($_.Name) on $((@($_.Group | ForEach-Object { $_.Where } | Sort-Object -Unique)) -join ', ')" })) -join ' / ') }
+    }
+    if (@($mtuDiff).Count) { $findings.Add([ordered]@{ level = 'info'; title = 'MTU differs between clusters'; text = "$(@($mtuDiff) -join '; '). Fine if intended (e.g. a cluster on another fabric)." }) }
+
+    if ($domNames.Count -gt 1) {
+        $shared = @($viewSwitches | Where-Object { @($swOf[$_].doms -split '\|').Count -gt 1 } | ForEach-Object { "$_ ($($swOf[$_].doms -replace '\|', ', '))" })
+        if ($shared.Count) { $findings.Add([ordered]@{ level = 'info'; title = "$($shared.Count) switch(es) shared by several domains"; text = "$($shared -join '; ')." }) }
+    }
+    $unkAll = @($cls | ForEach-Object { $c = $_; $_.Unknown | ForEach-Object { "$(($_.VMHost -split '\.')[0]) $($_.Vmk) ($($c.Name))" } })
+    if ($unkAll.Count) { $findings.Add([ordered]@{ level = 'warn'; title = "$($unkAll.Count) VMkernel adapter(s) without service"; text = "$(($unkAll | Select-Object -First 12) -join ', ')$(if ($unkAll.Count -gt 12) { ', ...' }). No vSphere service and no NSX stack: leftover or manual adapter to check." }) }
+    $noNbAll = ($cls | ForEach-Object { $_.NoNeighbor } | Measure-Object -Sum).Sum
+    if ($noNbAll) { $findings.Add([ordered]@{ level = 'info'; title = "$noNbAll vmnic(s) without neighbor"; text = 'Up, on a VDS, with no CDP/LLDP neighbor: not drawn in this view. See the cluster LLD.' }) }
+    $siteText = if ($viewSites.Count) { "$($viewSites.Count) site(s): $($viewSites -join ', ') (from $(@($siteSources.Keys) -join ', '))." } else { 'No site identified: use -SiteMap or -SiteRegex if the switches are on several sites.' }
+    $findings.Add([ordered]@{ level = 'info'; title = 'Sites'; text = $siteText })
+    #endregion
+
+    $networks = foreach ($c in $cls) {
+        foreach ($v in $c.Services) {
+            [ordered]@{ d = $c.Domain; c = $c.Name; s = $v.Label; sw = $v.Switch; pg = $v.PortGroups; vl = $v.Vlan; sn = $v.Subnet; m = $v.Mtu; h = "$($v.Hosts)/$($c.Hosts)" }
+        }
+    }
+    $switchTable = foreach ($s in $swBoxes) {
+        $si = $switchInfo[$s.name]
+        [ordered]@{ n = $s.name; s = $switchSite[$s.name]; p = $si.Platform; m = $si.Mgmt; po = $si.Ports; d = ($s.doms -replace '\|', ', ')
+            c = (@($cls | Where-Object { $_.Links.Contains($s.name) } | ForEach-Object { $_.Name }) -join ', ') }
+    }
+    $speedLegend = @($speedsUsed.Values | Sort-Object { @('1g', '10g', '25g', '50g', '100g', 'down').IndexOf($_.Key) } | ForEach-Object { [ordered]@{ c = $_.Color; l = $_.Label } })
+    $svcLegend = @($CatOrder | Where-Object { $k2 = $_; @($cls | Where-Object { @($_.Services | Where-Object { $_.Cat -eq $k2 }).Count }).Count } | ForEach-Object { [ordered]@{ c = $Categories[$_].Color; l = $Categories[$_].Label } })
+
+    return [ordered]@{
+        title = $ViewTitle; subtitle = $Subtitle; generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion
+        W = [math]::Round($diagW); H = [math]::Round($diagH)
+        sites = $siteBoxes.ToArray(); domains = $domainBoxes.ToArray(); switches = $swBoxes.ToArray(); clusters = $cardObjs.ToArray(); links = $linkObjs.ToArray()
+        findings = $findings.ToArray(); networks = @($networks); switchTable = @($switchTable); speeds = $speedLegend; services = $svcLegend
+    }
+}
+
+#endregion
+
+#region --- Writers ---
+
+function Write-OverviewHtml {
+    param($Model, [string]$Path)
+    $json = ($Model | ConvertTo-Json -Depth 12 -Compress) -replace '</', '<\/'
+    Write-Utf8File $Path ($HtmlTemplate.Replace('__MODEL__', $json).Replace('__TITLE__', (ConvertTo-XmlText $Model.title)))
+}
+
+function Write-OverviewDrawIo {
+    param($Model, [string]$Path)
+    $sb = [System.Text.StringBuilder]::new()
+    $script:cid = 1
+    $txt = 'text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;'
+    function Add-Box {
+        param([string]$Value, [string]$Style, [double]$X, [double]$Y, [double]$W, [double]$H, [string]$Tip, [string]$Link)
+        $script:cid++
+        $extra = ""
+        if ($Tip)  { $extra += " tooltip=`"$(ConvertTo-XmlText $Tip)`"" }
+        if ($Link) { $extra += " link=`"$(ConvertTo-XmlText $Link)`"" }
+        [void]$sb.Append("<object id=`"o$($script:cid)`" label=`"$(ConvertTo-XmlText $Value)`"$extra><mxCell style=`"$Style`" vertex=`"1`" parent=`"1`"><mxGeometry x=`"$X`" y=`"$Y`" width=`"$W`" height=`"$H`" as=`"geometry`"/></mxCell></object>")
+    }
+    $siteFill = @('#eaf3fc', '#f4ecfb', '#eaf7f1', '#fdf1e6')
+    $siteLine = @('#5b9bd5', '#9b6bd1', '#3aa57a', '#d98a3a')
+    foreach ($s in $Model.sites) {
+        $va = if ($s.bottom) { 'bottom;spacingBottom=2' } else { 'top' }
+        Add-Box $s.name "rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=$($siteFill[$s.i % 4]);strokeColor=$($siteLine[$s.i % 4]);dashed=1;verticalAlign=$va;align=left;spacingLeft=12;fontStyle=1;fontSize=13;fontColor=#0a2540;" $s.x $s.y $s.w $s.h "" ""
+    }
+    foreach ($d in $Model.domains) {
+        Add-Box "<b style='font-size:16px'>$(ConvertTo-XmlText $d.name)</b><br><font style='font-size:11px' color='#4b6178'>$(ConvertTo-XmlText $d.info)</font>" "rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6f8aa6;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=14;spacingTop=6;fontColor=#0a2540;" $d.x $d.y $d.w $d.h "" ""
+    }
+    foreach ($l in $Model.links) {
+        $script:cid++
+        $my = ($l.y1 + $l.y2) / 2
+        $style = "endArrow=none;startArrow=none;html=1;curved=1;strokeWidth=$($l.w);strokeColor=$($l.c);fontSize=10;fontStyle=1;labelBackgroundColor=#ffffff;"
+        $val = "$($l.label)$(if ($l.down) { " · $($l.down) down" })"
+        [void]$sb.Append("<object id=`"o$($script:cid)`" label=`"$(ConvertTo-XmlText $val)`" tooltip=`"$(ConvertTo-XmlText $l.tip)`"><mxCell style=`"$style`" edge=`"1`" parent=`"1`"><mxGeometry x=`"0.8`" relative=`"1`" as=`"geometry`"><mxPoint x=`"$($l.x2)`" y=`"$($l.y2)`" as=`"sourcePoint`"/><mxPoint x=`"$($l.x1)`" y=`"$($l.y1)`" as=`"targetPoint`"/><Array as=`"points`"><mxPoint x=`"$($l.x2)`" y=`"$my`"/><mxPoint x=`"$($l.x1)`" y=`"$my`"/></Array></mxGeometry></mxCell></object>")
+    }
+    foreach ($s in $Model.switches) {
+        Add-Box "<b>$(ConvertTo-XmlText $s.name)</b><br><font style='font-size:10px' color='#9cb3c9'>$(ConvertTo-XmlText $s.info)</font>" "rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#0a2540;strokeColor=#0a2540;fontColor=#ffffff;align=left;spacingLeft=10;fontSize=13;" $s.x $s.y $s.w $s.h $s.tip ""
+    }
+    foreach ($c in $Model.clusters) {
+        $lines = @("<b style='font-size:15px'>$(ConvertTo-XmlText $c.name)</b>", "<font color='#33506e'>$(ConvertTo-XmlText $c.line2)</font>", "<font color='#33506e'>$(ConvertTo-XmlText $c.line3)</font>")
+        foreach ($v in $c.svcs) { $lines += "<font color='$($v.c)'><b>&#9612;$(ConvertTo-XmlText $v.label)</b></font> $(ConvertTo-XmlText $v.text)" }
+        foreach ($w in $c.warns) { $lines += "<font color='#c0264f'><b>&#9888; $(ConvertTo-XmlText $w.text)</b></font>" }
+        Add-Box ($lines -join '<br>') "rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#0a2540;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontSize=11;fontColor=#0a2540;" $c.x $c.y $c.w $c.h "" $c.href
+    }
+    $ly = $Model.H + 10; $lx = 40
+    Add-Box "<b>$(ConvertTo-XmlText $Model.title)</b> · $(ConvertTo-XmlText $Model.subtitle) · $($Model.generated) · New-VcfNetworkOverview $ScriptVersion" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1100 22 "" ""
+    $ly += 30
+    foreach ($s in $Model.speeds) {
+        $script:cid++
+        [void]$sb.Append("<mxCell id=`"o$($script:cid)`" style=`"endArrow=none;html=1;strokeWidth=4;strokeColor=$($s.c);`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$lx`" y=`"$($ly + 10)`" as=`"sourcePoint`"/><mxPoint x=`"$($lx + 30)`" y=`"$($ly + 10)`" as=`"targetPoint`"/></mxGeometry></mxCell>")
+        Add-Box $s.l "$($txt)fontSize=11;" ($lx + 36) $ly 100 20 "" ""
+        $lx += 140
+    }
+    foreach ($s in $Model.services) {
+        Add-Box "" "rounded=0;html=1;fillColor=$($s.c);strokeColor=none;" $lx ($ly + 4) 10 12 "" ""
+        Add-Box $s.l "$($txt)fontSize=11;" ($lx + 16) $ly 110 20 "" ""
+        $lx += 130
+    }
+    $xml = "<mxfile host=`"New-VcfNetworkOverview`" version=`"$ScriptVersion`"><diagram id=`"overview`" name=`"$(ConvertTo-XmlText $Model.title)`"><mxGraphModel dx=`"$($Model.W)`" dy=`"$($ly + 40)`" grid=`"0`" gridSize=`"10`" guides=`"1`" tooltips=`"1`" connect=`"0`" arrows=`"0`" fold=`"1`" page=`"0`" pageScale=`"1`" math=`"0`" shadow=`"0`"><root><mxCell id=`"0`"/><mxCell id=`"1`" parent=`"0`"/>$($sb.ToString())</root></mxGraphModel></diagram></mxfile>"
+    Write-Utf8File $Path $xml
+}
+
+#endregion
+
+#region --- Views ---
+
+$written = [System.Collections.Generic.List[string]]::new()
+$jobs = @()
+if ($View -contains 'Global') {
+    $sub = "$($sources.Count) domain(s) · $($clusterInfo.Count) cluster(s) · $($switchNames.Count) switch(es)"
+    $jobs += , @{ View = 'Global'; Domain = ''; Doms = @($sources); Title = $Title; Sub = $sub; Folder = $OutputFolder; Base = (Join-Path $OutputFolder "VCF-Network-Overview") }
+}
+if ($View -contains 'Domain') {
+    foreach ($src in $sources) {
+        $folder = if ($src.IsRoot) { $OutputFolder } else { $src.Folder }
+        $safe = $src.Name -replace '[\\/:*?"<>|]', '_'
+        $info = (@($src.Type, $(if ($src.VCenter) { "vCenter $($src.VCenter)" })) | Where-Object { $_ }) -join ' · '
+        $nCl = @($clusterInfo | Where-Object { $_.Domain -eq $src.Name }).Count
+        $jobs += , @{ View = 'Domain'; Domain = $src.Name; Doms = @($src); Title = "Network overview - $($src.Name)"; Sub = "$(if ($info) { "$info · " })$nCl cluster(s)"; Folder = $folder; Base = (Join-Path $folder "$safe-Network-Overview") }
+    }
+}
+foreach ($job in $jobs) {
+    Write-Log "Building the $($job.View.ToLower()) view$(if ($job.Domain) { " of $($job.Domain)" })"
+    $model = New-OverviewModel -Doms $job.Doms -ViewTitle $job.Title -Subtitle $job.Sub -PageFolder $job.Folder
+    if ($job.View -eq 'Global') {
+        foreach ($f in $model.findings) {
+            $lvl = switch ($f.level) { 'warn' { 'WARN' } 'ok' { 'SUCCESS' } default { 'INFO' } }
+            Write-Log "$($f.title): $($f.text)" $lvl
+        }
+    }
+    $htmlPath = ""; $dioPath = ""
+    if ($Format -contains 'Html')   { $htmlPath = "$($job.Base).html";   Write-OverviewHtml $model $htmlPath; $written.Add($htmlPath) }
+    if ($Format -contains 'DrawIo') { $dioPath = "$($job.Base).drawio"; Write-OverviewDrawIo $model $dioPath; $written.Add($dioPath) }
+    if ($PassThru) {
+        [PSCustomObject]@{
+            View = $job.View; Domain = $job.Domain; Html = $htmlPath; DrawIo = $dioPath
+            Warnings = @($model.findings | Where-Object { $_.level -eq 'warn' }).Count
+        }
+    }
+}
+foreach ($f in $written) { Write-Log "Written: $f" "SUCCESS" }
+
+#endregion

@@ -3,7 +3,9 @@
     Maps the host networking of a whole VMware Cloud Foundation instance: asks SDDC Manager
     which vCenter runs each workload domain, collects the network configuration of every
     vCenter with Get-VdsNetworkMap.ps1, then draws the network LLD of every cluster with
-    New-VdsLldDiagram.ps1. Writes an index page that links everything.
+    New-VdsLldDiagram.ps1 and the network overview of the whole instance and of each
+    workload domain with New-VcfNetworkOverview.ps1. Writes an index page that links
+    everything.
 
 .DESCRIPTION
     Supported targets:
@@ -22,11 +24,15 @@
            d. Disconnect-VIServer
       Or, with -VCenterServer instead of -SddcManager: no SDDC Manager, steps a to d on each
       given vCenter (vCenter only mode).
-      3. <OutputFolder>\index.html: domains, vCenters, clusters, number of warnings from the
-         checks of each cluster, links to the LLD files. Opens offline in any browser.
+      3. <OutputFolder>\domains.csv (domain, type, vCenter, version, folder), then
+         New-VcfNetworkOverview.ps1 -> global overview (every domain, clusters, switches per
+         site, aggregated links, VMkernel networks) and one overview per domain
+      4. <OutputFolder>\index.html: overviews, domains, vCenters, clusters, number of warnings
+         from the checks of each cluster, links to the LLD files. Opens offline in any browser.
 
     Read-only: nothing is changed in SDDC Manager, vCenter, the hosts or the switches.
-    Get-VdsNetworkMap.ps1 and New-VdsLldDiagram.ps1 must be in the same folder as this script.
+    Get-VdsNetworkMap.ps1, New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 must be in
+    the same folder as this script.
 
 .PARAMETER SddcManager
     FQDN of SDDC Manager.
@@ -62,10 +68,11 @@
     Passed to New-VdsLldDiagram.ps1. Default 4.
 
 .PARAMETER Format
-    Passed to New-VdsLldDiagram.ps1: Html, DrawIo or both (default).
+    Passed to New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1: Html, DrawIo or both
+    (default).
 
 .PARAMETER NoDiagram
-    Collect the CSV reports only, no LLD.
+    Collect the CSV reports only: no LLD and no overview.
 
 .PARAMETER NoPrompt
     Never ask for a credential: a vCenter whose login fails is skipped (scheduled tasks).
@@ -101,14 +108,17 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.1.0
     Changelog:
+      1.1.0 (2026-12-16) - Network overview: global view and one view per workload domain
+                           (New-VcfNetworkOverview.ps1), domains.csv, links in index.html.
       1.0.0 (2026-12-16) - First version: SDDC Manager domains / vCenters (or -VCenterServer
                            without SDDC Manager), collection with Get-VdsNetworkMap.ps1 per
                            vCenter, LLD per cluster with New-VdsLldDiagram.ps1, index page.
 
     Requires PowerCLI (VCF.PowerCLI or VMware.PowerCLI), Windows PowerShell 5.1 or PowerShell 7+.
-    Requires Get-VdsNetworkMap.ps1 1.1.0+ and New-VdsLldDiagram.ps1 1.0.0+ in the same folder.
+    Requires Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.1+ and
+    New-VcfNetworkOverview.ps1 1.0.0+ in the same folder.
 #>
 
 [CmdletBinding(DefaultParameterSetName = 'Sddc')]
@@ -158,7 +168,7 @@ param(
     [switch]$SkipCertificateCheck
 )
 
-$ScriptVersion = "1.0.0"
+$ScriptVersion = "1.1.0"
 
 #region --- Helper Functions ---
 
@@ -202,7 +212,8 @@ function Invoke-SddcApi {
 
 $collector = Join-Path $PSScriptRoot "Get-VdsNetworkMap.ps1"
 $drawer    = Join-Path $PSScriptRoot "New-VdsLldDiagram.ps1"
-foreach ($s in @($collector) + $(if (-not $NoDiagram) { @($drawer) } else { @() })) {
+$overviewScript = Join-Path $PSScriptRoot "New-VcfNetworkOverview.ps1"
+foreach ($s in @($collector) + $(if (-not $NoDiagram) { @($drawer, $overviewScript) } else { @() })) {
     if (-not (Test-Path -Path $s -PathType Leaf)) {
         Write-Log "Script not found next to this one: $s" "ERROR"
         exit 1
@@ -306,7 +317,7 @@ foreach ($t in $targets) {
     Write-Log "===== Domain $($t.Domain) ($($t.Type)) - vCenter $($t.VCenter) =====" "SUCCESS"
     $safe = $t.Domain -replace '[\\/:*?"<>|]', '_'
     $domFolder = Join-Path $OutputFolder $safe
-    $entry = [PSCustomObject]@{ Domain = $t.Domain; Type = $t.Type; VCenter = $t.VCenter; Version = $t.Version; Status = ""; Clusters = @(); Csv = "" }
+    $entry = [PSCustomObject]@{ Domain = $t.Domain; Type = $t.Type; VCenter = $t.VCenter; Version = $t.Version; Status = ""; Clusters = @(); Csv = ""; Folder = $safe; Overview = $null }
     $results.Add($entry)
 
     # Connect (a second credential is asked once if the first one fails)
@@ -359,6 +370,31 @@ foreach ($t in $targets) {
 
 #endregion
 
+#region --- Network overview (global and per domain) ---
+
+$globalOverview = $null
+$collected = @($results | Where-Object { $_.Csv })
+if ($collected.Count) {
+    $collected | Select-Object Domain, Type, VCenter, Version, Folder |
+        Export-Csv -Path (Join-Path $OutputFolder "domains.csv") -NoTypeInformation -Delimiter ';' -Encoding UTF8
+}
+if (-not $NoDiagram -and $collected.Count) {
+    Write-Log "===== Network overview =====" "SUCCESS"
+    $ovArgs = @{ InputPath = $OutputFolder; OutputFolder = $OutputFolder; Format = $Format; PassThru = $true; DomainName = @($collected | ForEach-Object { $_.Domain }) }
+    if ($SiteMap)          { $ovArgs.SiteMap = $SiteMap }
+    if ($SiteRegex)        { $ovArgs.SiteRegex = $SiteRegex }
+    if ($NoSiteAutoDetect) { $ovArgs.NoSiteAutoDetect = $true }
+    try {
+        $overviews = @(& $overviewScript @ovArgs)
+        $globalOverview = $overviews | Where-Object { $_.View -eq 'Global' } | Select-Object -First 1
+        foreach ($r in $collected) { $r.Overview = $overviews | Where-Object { $_.View -eq 'Domain' -and $_.Domain -eq $r.Domain } | Select-Object -First 1 }
+    } catch {
+        Write-Log "Network overview: $_" "ERROR"
+    }
+}
+
+#endregion
+
 #region --- Index page ---
 
 $rel = {
@@ -377,7 +413,21 @@ $rows = foreach ($r in $results) {
         }) -join ''
     } else { "<tr><td colspan=`"5`">$(ConvertTo-HtmlText $r.Status)</td></tr>" }
     $csv = if ($r.Csv) { " · <a href=`"$(ConvertTo-HtmlText (& $rel "$($r.Csv)-Uplinks.csv"))`">CSV</a>" } else { "" }
+    if ($r.Overview) {
+        $ovLinks = @()
+        if ($r.Overview.Html)   { $ovLinks += "<a href=`"$(ConvertTo-HtmlText (& $rel $r.Overview.Html))`">overview</a>" }
+        if ($r.Overview.DrawIo) { $ovLinks += "<a href=`"$(ConvertTo-HtmlText (& $rel $r.Overview.DrawIo))`">overview draw.io</a>" }
+        if ($ovLinks.Count) { $csv += " · " + ($ovLinks -join ' · ') }
+    }
     "<section><h2>$(ConvertTo-HtmlText $r.Domain) <small>$(ConvertTo-HtmlText $r.Type)</small></h2><p>vCenter $(ConvertTo-HtmlText $r.VCenter) $(ConvertTo-HtmlText $r.Version) · $(ConvertTo-HtmlText $r.Status)$csv</p><table><thead><tr><th>Cluster</th><th>Hosts</th><th>Sites</th><th>Checks</th><th>LLD</th></tr></thead><tbody>$clusterRows</tbody></table></section>"
+}
+$globalBlock = ""
+if ($globalOverview) {
+    $gl = @()
+    if ($globalOverview.Html)   { $gl += "<a href=`"$(ConvertTo-HtmlText (& $rel $globalOverview.Html))`">HTML</a>" }
+    if ($globalOverview.DrawIo) { $gl += "<a href=`"$(ConvertTo-HtmlText (& $rel $globalOverview.DrawIo))`">draw.io</a>" }
+    $gw = if ($globalOverview.Warnings) { " · <span class=`"w`">$($globalOverview.Warnings) cross-domain warning(s)</span>" } else { "" }
+    $globalBlock = "<section><h2>Network overview <small>every domain on one page</small></h2><p>$($gl -join ' · ')$gw</p></section>"
 }
 $sourceName = if ($sddcMode) { $SddcManager } else { $VCenterServer -join ', ' }
 $sourceText = if ($sddcMode) { "SDDC Manager $SddcManager" } else { "vCenter $($VCenterServer -join ', ')" }
@@ -394,7 +444,7 @@ a{color:#0b62c4}.w{color:#c0264f;font-weight:600}.ok{color:#178a5a}small{display
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
 <header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
-<main>$($rows -join "`n")</main>
+<main>$globalBlock$($rows -join "`n")</main>
 <footer>Get-VcfNetworkMap $ScriptVersion · Valentin Collin</footer>
 </body></html>
 "@
@@ -412,5 +462,6 @@ foreach ($r in $results) {
     Write-Log "$($r.Domain) ($($r.VCenter)): $($r.Status)$(if ($warn) { ", $warn warning(s)" })" $lvl
 }
 Write-Log "Index: $indexPath" "SUCCESS"
+if ($globalOverview -and $globalOverview.Html) { Write-Log "Overview: $($globalOverview.Html)" "SUCCESS" }
 
 #endregion
