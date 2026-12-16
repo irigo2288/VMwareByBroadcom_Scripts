@@ -13,6 +13,8 @@ One folder per product, then one sub-folder per script with its own README.
 | vSAN | [ObjectInventory/vSAN-ObjectInventory.ps1](vSAN/ObjectInventory/) | Lists vSAN objects with their storage policy and compliance, and flags orphaned objects no longer in the inventory (CSV report) |
 | VCF | [StretchClusterSpec/New-VcfStretchClusterSpec.ps1](VCF/StretchClusterSpec/) | Interactive generator of the JSON spec to stretch a vSAN cluster (management or workload domain, with or without NSX overlay) for the SDDC Manager API (VCF 9.x) |
 | vSphere | [VdsNetworkMap/Get-VdsNetworkMap.ps1](vSphere/VdsNetworkMap/) | Maps VDS, uplinks, vmnics, port groups / VLANs and VMkernel adapters of every host (vCenter, cluster or host scope), with the physical switch ports seen through CDP / LLDP (CSV report) |
+| VCF | [VdsNetworkMap/Get-VcfNetworkMap.ps1](vSphere/VdsNetworkMap/#whole-vcf-instance-get-vcfnetworkmapps1) | Network map of a whole VCF instance: SDDC Manager domains and vCenters, network collection of every vCenter, LLD of every cluster, index page (VCF 5.2 / 9.x) |
+| vSphere | [VdsNetworkMap/New-VdsLldDiagram.ps1](vSphere/VdsNetworkMap/#network-lld-diagram-new-vdsllddiagramps1) | Draws the network LLD of a cluster from the VdsNetworkMap CSV files: hosts, vmnics, neighbor switches and ports, VMkernel adapters, traffic colors, link speed, active / standby paths, sites (interactive HTML + draw.io) |
 
 ## Conventions
 
