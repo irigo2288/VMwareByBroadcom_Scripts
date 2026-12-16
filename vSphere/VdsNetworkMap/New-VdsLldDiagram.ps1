@@ -120,8 +120,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.0.1
     Changelog:
+      1.0.1 (2026-12-16) - Fix: error "op_Multiply" (or wrong layout) on the second cluster when
+                           one input holds several clusters: loop variables overwrote layout constants.
       1.0.0 (2026-12-16) - First version: HTML and draw.io LLD from the Get-VdsNetworkMap CSV
                            reports, traffic colors, link speed, active / standby / inferred paths,
                            sites (mapping file, vSAN fault domain, switch name regex, automatic
@@ -171,7 +173,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.0"
+$ScriptVersion = "1.0.1"
 
 #region --- Helper Functions ---
 
@@ -246,9 +248,9 @@ function Get-VmkCategory {
 
 function Get-MappedSite {
     param([string[]]$Names)
-    foreach ($row in $script:siteRows) {
+    foreach ($mapRow in $script:siteRows) {
         foreach ($n in $Names) {
-            if ($n -and $n -like $row.Name) { return "$($row.Site)" }
+            if ($n -and $n -like $mapRow.Name) { return "$($mapRow.Site)" }
         }
     }
     return ""
@@ -748,7 +750,7 @@ foreach ($cluster in $clusters) {
         $sh = @($hosts | Where-Object { $_.site -eq $s })
         $x0 = ($sh | ForEach-Object { $_.x } | Measure-Object -Minimum).Minimum
         $x1 = ($sh | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum
-        $row = $rowOf[$s]
+        $siteRow = $rowOf[$s]
         $names = @($switchNames | Where-Object { $switchSite[$_] -eq $s })
         $span = $x1 - $x0
         if ($names.Count -gt 0) {
@@ -764,19 +766,19 @@ foreach ($cluster in $clusters) {
                 $k = 0
                 foreach ($p in $ports) {
                     $px = [math]::Round($sx + $step * $k + $step / 2, 1)
-                    if ($row.flip) {
+                    if ($siteRow.flip) {
                         # Ports on the top edge, label reads downward from the port
-                        $p.px = $px; $p.py = $row.sy
-                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $row.sy; my = $row.sy; ly = $row.sy + 22; la = 'end'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
+                        $p.px = $px; $p.py = $siteRow.sy
+                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy; my = $siteRow.sy; ly = $siteRow.sy + 22; la = 'end'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     } else {
-                        $p.px = $px; $p.py = $row.sy + $SWH
-                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $row.sy + $SWH; my = $row.sy + $SWH - 14; ly = $row.sy + $SWH - 20; la = 'start'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
+                        $p.px = $px; $p.py = $siteRow.sy + $SWH
+                        $pObjs.Add([ordered]@{ label = "$(Get-ShortPort $p.port)$(if ($p.memberPorts.Count) { " +$($p.memberPorts.Count)" })"; full = $p.port; x = $px; y = $siteRow.sy + $SWH; my = $siteRow.sy + $SWH - 14; ly = $siteRow.sy + $SWH - 20; la = 'start'; fill = $p.fill; tip = "$nm $($p.port) <-> $($p.host) $($p.nic)$(if ($p.memberPorts.Count) { "`nSame vmnic on: $($p.memberPorts -join '; ')" })" })
                     }
                     $k++
                 }
                 $switches.Add([ordered]@{
-                    name = $nm; site = $s; x = [math]::Round($sx, 1); y = $row.sy; w = [math]::Round($sw, 1); h = $SWH; flip = $row.flip
-                    ty = $(if ($row.flip) { $row.sy + $SWH - 30 } else { $row.sy + 24 })
+                    name = $nm; site = $s; x = [math]::Round($sx, 1); y = $siteRow.sy; w = [math]::Round($sw, 1); h = $SWH; flip = $siteRow.flip
+                    ty = $(if ($siteRow.flip) { $siteRow.sy + $SWH - 30 } else { $siteRow.sy + 24 })
                     info = ((@($ex.plat, $ex.mgmt, $(if ($ex.nbMtu) { "MTU $($ex.nbMtu)" }), $ex.src) | Where-Object { $_ }) -join ' · ')
                     ports = $pObjs.ToArray()
                 })
@@ -785,10 +787,10 @@ foreach ($cluster in $clusters) {
             }
         }
         $siteName = if ($s) { "Site $s$(if ($siteTag[$s]) { " ($($siteTag[$s]))" })" } elseif ($siteOrder.Count -eq 1) { "Site (not set)" } else { "No site" }
-        if ($mirror -and $row.flip) { $by = 22; $bh = $row.sy + $SWH + 20 - 22 }
-        elseif ($mirror)            { $by = $row.sy - 20; $bh = $row.hy + $HH + 40 - $by }
+        if ($mirror -and $siteRow.flip) { $by = 22; $bh = $siteRow.sy + $SWH + 20 - 22 }
+        elseif ($mirror)            { $by = $siteRow.sy - 20; $bh = $siteRow.hy + $HH + 40 - $by }
         else                        { $by = 22; $bh = $Y0 + $HH + 6 }
-        $sites.Add([ordered]@{ name = $siteName; x = $x0 - 22; y = $by; w = ($x1 - $x0) + 44; h = $bh; bottomLabel = ($mirror -and -not $row.flip) })
+        $sites.Add([ordered]@{ name = $siteName; x = $x0 - 22; y = $by; w = ($x1 - $x0) + 44; h = $bh; bottomLabel = ($mirror -and -not $siteRow.flip) })
     }
     $diagW = [math]::Ceiling((@($hosts | ForEach-Object { $_.x + $_.w }) + @($switches | ForEach-Object { $_.x + $_.w }) | Measure-Object -Maximum).Maximum + 40)
 
@@ -874,8 +876,8 @@ foreach ($cluster in $clusters) {
     $noNb = @($nicsAll | Where-Object { $_.up -and -not $_.nb -and $_.nic -notlike 'vusb*' } | ForEach-Object { "$($_.card) $($_.nic)" })
     if ($noNb) { Add-Finding 'warn' "$($noNb.Count) vmnic(s) up without CDP/LLDP neighbor" ("$($noNb -join ', '). Check the discovery protocol (Listen/Both) on the switch and the VDS.") }
 
-    $unk = @($hosts | ForEach-Object { $hh = $_; $_.groups | ForEach-Object { $gg = $_; $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { "$($hh.name) $($_.vmk) ($($gg.label))" } } })
-    $unkCount = (@($hosts | ForEach-Object { $hh = $_; $_.groups | ForEach-Object { $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { $hh.count } } }) + 0 | Measure-Object -Sum).Sum
+    $unk = @($hosts | ForEach-Object { $hostItem = $_; $_.groups | ForEach-Object { $grpItem = $_; $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { "$($hostItem.name) $($_.vmk) ($($grpItem.label))" } } })
+    $unkCount = (@($hosts | ForEach-Object { $hostItem = $_; $_.groups | ForEach-Object { $_.vmks | Where-Object { $_.cats -contains 'unk' } | ForEach-Object { $hostItem.count } } }) + 0 | Measure-Object -Sum).Sum
     if ($unk) { Add-Finding 'warn' "$unkCount VMkernel adapter(s) without service" ("$($unk -join ', '). No vSphere service and no NSX stack: leftover or manual adapter to check.") }
 
     $mtuIssues = @()
