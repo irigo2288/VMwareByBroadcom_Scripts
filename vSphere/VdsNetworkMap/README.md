@@ -106,7 +106,7 @@ To check in a lab before relying on the report:
 
 ## Whole VCF instance (Get-VcfNetworkMap.ps1)
 
-Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, and writes an `index.html` that links everything.
+Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
 - **Version:** 1.0.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
@@ -134,6 +134,9 @@ $cred = Get-Credential administrator@vsphere.local
 # Read-only vCenter account, every host drawn, site from the switch names
 .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VCenterCredential $ro -MaxHostsPerSite 0 -SiteRegex '^SW-([^_]+)_'
 
+# vCenter only (no SDDC Manager): same folders, LLD and index
+.\Get-VcfNetworkMap.ps1 -VCenterServer vc01.example.local, vc02.example.local -VCenterCredential $ro
+
 # Scheduled collection: CSV only, never prompts
 .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -NoPrompt -NoDiagram -OutputFolder D:\Reports\VCF
 ```
@@ -142,9 +145,10 @@ $cred = Get-Credential administrator@vsphere.local
 
 | Parameter | Default | Description |
 |---|---|---|
-| `-SddcManager` | required | SDDC Manager FQDN |
+| `-SddcManager` | required (or `-VCenterServer`) | SDDC Manager FQDN |
+| `-VCenterServer` | | vCenter only mode: one or more vCenter FQDNs, no SDDC Manager |
 | `-SddcCredential` | prompt | SDDC Manager account |
-| `-VCenterCredential` | SDDC Manager credential | vCenter account (read-only role is enough) |
+| `-VCenterCredential` | SDDC Manager credential (prompt in vCenter only mode) | vCenter account (read-only role is enough) |
 | `-DomainName` | all domains | Workload domains to process (wildcards accepted) |
 | `-OutputFolder` | `.\VcfNetworkMap-<yyyyMMdd-HHmmss>` | Output folder, created if missing |
 | `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-MaxHostsPerSite`, `-Format` | | Passed to New-VdsLldDiagram.ps1 |
@@ -156,7 +160,7 @@ $cred = Get-Credential administrator@vsphere.local
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters, collection per vCenter, LLD per cluster, index page |
+| 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
 
 ## Network LLD diagram (New-VdsLldDiagram.ps1)
 

@@ -20,6 +20,8 @@
            b. Get-VdsNetworkMap.ps1 on the whole vCenter -> <OutputFolder>\<domain>\<domain>-*.csv
            c. New-VdsLldDiagram.ps1 -> one HTML + one draw.io LLD per cluster
            d. Disconnect-VIServer
+      Or, with -VCenterServer instead of -SddcManager: no SDDC Manager, steps a to d on each
+      given vCenter (vCenter only mode).
       3. <OutputFolder>\index.html: domains, vCenters, clusters, number of warnings from the
          checks of each cluster, links to the LLD files. Opens offline in any browser.
 
@@ -29,13 +31,17 @@
 .PARAMETER SddcManager
     FQDN of SDDC Manager.
 
+.PARAMETER VCenterServer
+    vCenter only mode: one or more vCenter FQDNs, no SDDC Manager (non-VCF vSphere, or
+    SDDC Manager not reachable). Each vCenter gets its own folder and section in the index.
+
 .PARAMETER SddcCredential
     SDDC Manager account (e.g. administrator@vsphere.local, any role can read domains).
     Prompted for when not given.
 
 .PARAMETER VCenterCredential
     vCenter account used for every vCenter (read-only role is enough). Default: the
-    SDDC Manager credential.
+    SDDC Manager credential, or prompted for in vCenter only mode.
 
 .PARAMETER DomainName
     Workload domains to process (wildcards accepted). Default: every domain.
@@ -84,6 +90,11 @@
     Read-only vCenter account, every host drawn, site taken from the switch names.
 
 .EXAMPLE
+    .\Get-VcfNetworkMap.ps1 -VCenterServer vc01.example.local, vc02.example.local -VCenterCredential $ro
+
+    vCenter only mode: no SDDC Manager, same index and LLD output.
+
+.EXAMPLE
     .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -NoPrompt -NoDiagram -OutputFolder D:\Reports\VCF
 
     Scheduled collection: CSV only, no interactive prompt.
@@ -92,26 +103,29 @@
     Author  : Valentin Collin (valentin@vcollin.com)
     Version : 1.0.0
     Changelog:
-      1.0.0 (2026-12-16) - First version: SDDC Manager domains / vCenters, collection with
-                           Get-VdsNetworkMap.ps1 per vCenter, LLD per cluster with
-                           New-VdsLldDiagram.ps1, index page.
+      1.0.0 (2026-12-16) - First version: SDDC Manager domains / vCenters (or -VCenterServer
+                           without SDDC Manager), collection with Get-VdsNetworkMap.ps1 per
+                           vCenter, LLD per cluster with New-VdsLldDiagram.ps1, index page.
 
     Requires PowerCLI (VCF.PowerCLI or VMware.PowerCLI), Windows PowerShell 5.1 or PowerShell 7+.
     Requires Get-VdsNetworkMap.ps1 1.1.0+ and New-VdsLldDiagram.ps1 1.0.0+ in the same folder.
 #>
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Sddc')]
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = 'Sddc')]
     [string]$SddcManager,
 
-    [Parameter(Mandatory = $false)]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Sddc')]
     [System.Management.Automation.PSCredential]$SddcCredential,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'VCenter')]
+    [string[]]$VCenterServer,
 
     [Parameter(Mandatory = $false)]
     [System.Management.Automation.PSCredential]$VCenterCredential,
 
-    [Parameter(Mandatory = $false)]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Sddc')]
     [string[]]$DomainName,
 
     [Parameter(Mandatory = $false)]
@@ -216,7 +230,8 @@ public class TrustAllCertsPolicy : ICertificatePolicy {
     Set-PowerCLIConfiguration -InvalidCertificateAction Ignore -Scope Session -Confirm:$false | Out-Null
 }
 
-if (-not $SddcCredential) {
+$sddcMode = ($PSCmdlet.ParameterSetName -eq 'Sddc')
+if ($sddcMode -and -not $SddcCredential) {
     if ($NoPrompt) {
         Write-Log "-SddcCredential is required with -NoPrompt." "ERROR"
         exit 1
@@ -224,15 +239,31 @@ if (-not $SddcCredential) {
     $SddcCredential = Get-Credential -Message "SDDC Manager account ($SddcManager)"
     if (-not $SddcCredential) { exit 1 }
 }
-if (-not $VCenterCredential) { $VCenterCredential = $SddcCredential }
+if (-not $VCenterCredential) {
+    if ($sddcMode) { $VCenterCredential = $SddcCredential }
+    elseif ($NoPrompt) {
+        Write-Log "-VCenterCredential is required with -NoPrompt." "ERROR"
+        exit 1
+    } else {
+        $VCenterCredential = Get-Credential -Message "vCenter account ($($VCenterServer -join ', '))"
+        if (-not $VCenterCredential) { exit 1 }
+    }
+}
 
 if (-not (Test-Path -Path $OutputFolder)) { New-Item -ItemType Directory -Path $OutputFolder -Force | Out-Null }
 $OutputFolder = (Resolve-Path $OutputFolder).Path
 
 #endregion
 
-#region --- SDDC Manager: domains and vCenters ---
+#region --- Targets: SDDC Manager domains and vCenters, or the given vCenters ---
 
+$targets = [System.Collections.Generic.List[object]]::new()
+if (-not $sddcMode) {
+    # vCenter only: no SDDC Manager, one entry per vCenter
+    foreach ($v in $VCenterServer) {
+        $targets.Add([PSCustomObject]@{ Domain = ($v -split '\.')[0]; Type = "vCenter"; Status = ""; VCenter = $v; Version = "" })
+    }
+} else {
 Write-Log "Connecting to SDDC Manager: $SddcManager"
 try {
     $tokenResp = Invoke-SddcApi -Method POST -Path "/v1/tokens" -Body @{
@@ -249,7 +280,6 @@ try {
 }
 Write-Log "$($domains.Count) workload domain(s), $($vcenters.Count) vCenter(s) in SDDC Manager" "SUCCESS"
 
-$targets = [System.Collections.Generic.List[object]]::new()
 foreach ($d in ($domains | Sort-Object @{ Expression = { if ($_.type -eq 'MANAGEMENT') { 0 } else { 1 } } }, name)) {
     if ($DomainName -and -not @($DomainName | Where-Object { $d.name -like $_ }).Count) { continue }
     $vc = $vcenters | Where-Object { $_.domain.id -eq $d.id } | Select-Object -First 1
@@ -260,8 +290,9 @@ foreach ($d in ($domains | Sort-Object @{ Expression = { if ($_.type -eq 'MANAGE
     }
     $targets.Add([PSCustomObject]@{ Domain = $d.name; Type = $d.type; Status = $d.status; VCenter = $vc.fqdn; Version = $vc.version })
 }
+}
 if ($targets.Count -eq 0) {
-    Write-Log "No workload domain in scope (check -DomainName)." "WARN"
+    Write-Log "Nothing in scope (check -DomainName)." "WARN"
     exit 0
 }
 $targets | Format-Table Domain, Type, VCenter, Version -AutoSize | Out-String | Write-Host
@@ -291,6 +322,7 @@ foreach ($t in $targets) {
             if (-not $cred) { break }
         }
     }
+    if ($server -and -not $entry.Version) { $entry.Version = "$($server.Version)" }
     if (-not $server) {
         $entry.Status = "vCenter login failed"
         Write-Log "$($t.VCenter): skipped." "ERROR"
@@ -347,10 +379,12 @@ $rows = foreach ($r in $results) {
     $csv = if ($r.Csv) { " · <a href=`"$(ConvertTo-HtmlText (& $rel "$($r.Csv)-Uplinks.csv"))`">CSV</a>" } else { "" }
     "<section><h2>$(ConvertTo-HtmlText $r.Domain) <small>$(ConvertTo-HtmlText $r.Type)</small></h2><p>vCenter $(ConvertTo-HtmlText $r.VCenter) $(ConvertTo-HtmlText $r.Version) · $(ConvertTo-HtmlText $r.Status)$csv</p><table><thead><tr><th>Cluster</th><th>Hosts</th><th>Sites</th><th>Checks</th><th>LLD</th></tr></thead><tbody>$clusterRows</tbody></table></section>"
 }
+$sourceName = if ($sddcMode) { $SddcManager } else { $VCenterServer -join ', ' }
+$sourceText = if ($sddcMode) { "SDDC Manager $SddcManager" } else { "vCenter $($VCenterServer -join ', ')" }
 $index = @"
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VCF network map - $(ConvertTo-HtmlText $SddcManager)</title>
+<title>VCF network map - $(ConvertTo-HtmlText $sourceName)</title>
 <style>
 body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#0a2540;background:#fff}
 header{background:#0a2540;color:#fff;padding:22px 28px}h1{font-weight:300;font-size:32px;margin:0 0 4px}header p{margin:0;color:#c9e4f7}
@@ -359,7 +393,7 @@ p{margin:0 0 10px;color:#4b6178}table{border-collapse:collapse;width:100%}th,td{
 a{color:#0b62c4}.w{color:#c0264f;font-weight:600}.ok{color:#178a5a}small{display:block;color:#4b6178}
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
-<header><h1>VCF network map</h1><p>SDDC Manager $(ConvertTo-HtmlText $SddcManager) · $($results.Count) workload domain(s) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
+<header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
 <main>$($rows -join "`n")</main>
 <footer>Get-VcfNetworkMap $ScriptVersion · Valentin Collin</footer>
 </body></html>
