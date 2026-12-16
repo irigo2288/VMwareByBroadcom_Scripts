@@ -84,6 +84,10 @@
 .PARAMETER FilePrefix
     File name prefix. Default: prefix of the input reports.
 
+.PARAMETER PassThru
+    Also return one object per cluster (Cluster, Hosts, Sites, Warnings, Findings, Html,
+    DrawIo). Used by Get-VcfNetworkMap.ps1 to build its index page.
+
 .EXAMPLE
     .\New-VdsLldDiagram.ps1 -InputPath C:\Reports
 
@@ -161,7 +165,10 @@ param(
     [string]$OutputFolder,
 
     [Parameter(Mandatory = $false)]
-    [string]$FilePrefix
+    [string]$FilePrefix,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$PassThru
 )
 
 $ScriptVersion = "1.0.0"
@@ -1057,6 +1064,18 @@ foreach ($cluster in $clusters) {
         $written.Add("$base.drawio")
     }
     #endregion
+
+    if ($PassThru) {
+        [PSCustomObject]@{
+            Cluster  = $cluster
+            Hosts    = $hostNames.Count
+            Sites    = (@($siteOrder | Where-Object { $_ }) -join ', ')
+            Warnings = $script:warnCount
+            Findings = @($findings | Where-Object { $_.level -eq 'warn' } | ForEach-Object { $_.title })
+            Html     = $(if ($Format -contains 'Html') { "$base.html" } else { "" })
+            DrawIo   = $(if ($Format -contains 'DrawIo') { "$base.drawio" } else { "" })
+        }
+    }
 }
 
 foreach ($f in $written) { Write-Log "Written: $f" "SUCCESS" }

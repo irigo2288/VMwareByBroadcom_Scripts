@@ -104,6 +104,60 @@ To check in a lab before relying on the report:
 - **Several vCenters.** The script works on one vCenter: `-vCenterServer`, otherwise the default connection. Run it once per vCenter (management and each workload domain in VCF).
 - **IPv6** addresses of VMkernel adapters are not exported.
 
+## Whole VCF instance (Get-VcfNetworkMap.ps1)
+
+Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, and writes an `index.html` that links everything.
+
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **Version:** 1.0.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
+- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+ and New-VdsLldDiagram.ps1 in the same folder. Read-only.
+
+| # | Step | How |
+|---|---|---|
+| 1 | Token, domains and vCenters | SDDC Manager API: `POST /v1/tokens`, `GET /v1/domains`, `GET /v1/vcenters` |
+| 2 | Connect to the vCenter of each domain | `Connect-VIServer` with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
+| 3 | Collect | `Get-VdsNetworkMap.ps1` on the whole vCenter -> `<OutputFolder>\<domain>\<domain>-*.csv` |
+| 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
+| 5 | Index | `<OutputFolder>\index.html`: domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files |
+
+### Usage
+
+```powershell
+# Every workload domain, credentials prompted for
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local
+
+# Some domains, same account for SDDC Manager and vCenter
+$cred = Get-Credential administrator@vsphere.local
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -DomainName "wld*" -OutputFolder C:\Reports\VCF
+
+# Read-only vCenter account, every host drawn, site from the switch names
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VCenterCredential $ro -MaxHostsPerSite 0 -SiteRegex '^SW-([^_]+)_'
+
+# Scheduled collection: CSV only, never prompts
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -NoPrompt -NoDiagram -OutputFolder D:\Reports\VCF
+```
+
+### Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `-SddcManager` | required | SDDC Manager FQDN |
+| `-SddcCredential` | prompt | SDDC Manager account |
+| `-VCenterCredential` | SDDC Manager credential | vCenter account (read-only role is enough) |
+| `-DomainName` | all domains | Workload domains to process (wildcards accepted) |
+| `-OutputFolder` | `.\VcfNetworkMap-<yyyyMMdd-HHmmss>` | Output folder, created if missing |
+| `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-MaxHostsPerSite`, `-Format` | | Passed to New-VdsLldDiagram.ps1 |
+| `-NoDiagram` | off | CSV reports only |
+| `-NoPrompt` | off | Never ask for a credential; a vCenter whose login fails is skipped |
+| `-SkipCertificateCheck` | off | Accept untrusted certificates (SDDC Manager API and vCenter), lab use |
+
+### Changelog (Get-VcfNetworkMap.ps1)
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters, collection per vCenter, LLD per cluster, index page |
+
 ## Network LLD diagram (New-VdsLldDiagram.ps1)
 
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
@@ -168,6 +222,7 @@ esx0[1-4]*;Paris
 | `-Format` | `Html`, `DrawIo` | Output formats |
 | `-OutputFolder` | folder of the input files | Output folder, created if missing |
 | `-FilePrefix` | prefix of the input files | Output file name prefix |
+| `-PassThru` | off | Also return one object per cluster (Cluster, Hosts, Sites, Warnings, Findings, Html, DrawIo) |
 
 ### Output
 
