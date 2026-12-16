@@ -70,8 +70,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-16) - New HostVendor, HostModel and EsxiVersion columns in the Uplinks report
+                           (server vendor and model, ESXi version and build), used by
+                           New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 to show the vendor.
       1.1.0 (2026-12-16) - New VsanFaultDomain column in the Uplinks report (vSAN fault domain
                            of the host, e.g. the sites of a stretched cluster), used by
                            New-VdsLldDiagram.ps1 to place hosts per site.
@@ -286,6 +289,8 @@ $hostProps = @(
     "Config.Network",
     "Config.VirtualNicManagerInfo",
     "Config.VsanHostConfig",
+    "Config.Product",
+    "Summary.Hardware",
     "ConfigManager.NetworkSystem"
 )
 
@@ -317,6 +322,11 @@ foreach ($vmh in $vmHosts) {
     if ($hv.Config.VsanHostConfig -and $hv.Config.VsanHostConfig.FaultDomainInfo) {
         $faultDomain = "$($hv.Config.VsanHostConfig.FaultDomainInfo.Name)"
     }
+
+    # Server hardware and ESXi version (vendor shown on the diagrams)
+    $hwVendor = if ($hv.Summary.Hardware) { "$($hv.Summary.Hardware.Vendor)".Trim() } else { "" }
+    $hwModel  = if ($hv.Summary.Hardware) { "$($hv.Summary.Hardware.Model)".Trim() } else { "" }
+    $esxiVer  = if ($hv.Config.Product) { "$($hv.Config.Product.Version) build $($hv.Config.Product.Build)" } else { "" }
 
     # --- vmnic -> switch / uplink mapping ---
     $pnicByKey = @{}
@@ -394,6 +404,9 @@ foreach ($vmh in $vmHosts) {
             Cluster               = $hostCluster
             VMHost                = $vmh.Name
             VsanFaultDomain       = $faultDomain
+            HostVendor            = $hwVendor
+            HostModel             = $hwModel
+            EsxiVersion           = $esxiVer
             Vmnic                 = $p.Device
             Mac                   = $p.Mac
             LinkUp                = [bool]$p.LinkSpeed

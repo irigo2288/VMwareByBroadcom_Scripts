@@ -23,15 +23,17 @@
       Domain  one page per workload domain, with only its clusters and switches.
 
     Each view is drawn with icons, the details are in the tooltips and the tables:
-      - the neighbor switches (CDP / LLDP) as 1U switches, the used ports lit in the link
-        speed color, grouped by site. With two sites, the switches of the first site are drawn
+      - the neighbor switches (CDP / LLDP) as 1U switches in the vendor color with vendor and
+        model (Cisco, Arista, Juniper, Dell, HPE / Aruba, NVIDIA...), the used ports lit in
+        the link speed color, grouped by site. With two sites, the switches of the first site are drawn
         above the domains and the switches of the second site below them, so a stretched
         cluster links up and down;
       - the domains as frames with a MGMT / VI badge, and one card per cluster: one ESXi
-        server icon per site, stacked with a "xN" badge for N hosts, its vmnic ports colored
-        by speed, one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...; VLAN, subnet
+        server icon per site, in the server vendor color with vendor and model (Dell, HPE,
+        Lenovo, Cisco, Supermicro...), stacked with a "xN" badge for N hosts, its vmnic ports
+        colored by speed, one pill per traffic type (MGMT, vMotion, vSAN, NSX TEP...; VLAN, subnet
         and MTU in the tooltip) and a red badge with the number of warnings. In the HTML page,
-        a click on a cluster opens its LLD (New-VdsLldDiagram.ps1) when the file is found;
+        the diagram zooms (mouse wheel, buttons) and pans (drag), and a click on a cluster opens its LLD (New-VdsLldDiagram.ps1) when the file is found;
       - one line per cluster and switch, labeled with the number of links and their speed
         ("8 x 25G"). Line color = speed, line width = speed and number of links;
       - checks across domains: VDS cabled to one switch only, VLAN used for two subnets on
@@ -107,8 +109,15 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-16) - HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1
+                           buttons, keys + - 0) and pan (drag).
+      1.1.0 (2026-12-16) - Vendor: server icons in the server vendor color with vendor and model
+                           (HostVendor / HostModel of Get-VdsNetworkMap 1.2.0+), switches in the
+                           switch vendor color with vendor and model (CDP / LLDP), vendor legend,
+                           ESXi hardware table. Signature "Made by valentin@vcollin.com" and
+                           copyright on the diagrams.
       1.0.0 (2026-12-16) - First version: global and per domain network overview (HTML and
                            draw.io) from Get-VdsNetworkMap reports: domains, clusters, switches
                            per site, aggregated links, VMkernel networks, cross-domain checks.
@@ -153,7 +162,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.0"
+$ScriptVersion = "1.2.0"
 
 #region --- Helper Functions ---
 
@@ -356,16 +365,72 @@ $OV_CARD_G   = 26    # gap between cluster cards
 $OV_DOM_PAD  = 18    # domain frame padding
 $OV_DOM_HDR  = 44    # domain frame header
 $OV_DOM_G    = 48    # gap between domains
-$OV_SRV_W    = 112   # ESXi server icon width
+$OV_SRV_W    = 122   # ESXi server icon width
 $OV_SRV_H    = 56    # ESXi server icon height
 $OV_SRV_G    = 44    # gap between the server icons of two sites
 $OV_SRV_Y    = 52    # top of the server icon in a card
 $OV_PILL_Y   = 150   # top of the service pills in a card
 $OV_SW_W     = 188   # switch width
-$OV_SW_H     = 38    # switch height
+$OV_SW_H     = 48    # switch height
 $OV_SW_G     = 22    # gap between switches
 $OV_SITE_G   = 56    # gap between sites in one row
 $OV_LINKS_H  = 190   # vertical room for the links
+
+#endregion
+
+#region --- Vendors ---
+
+# Vendor of a server (HostVendor / HostModel columns) or of a switch (CDP platform and software,
+# LLDP system description). Colors are approximate brand colors: edit this table to adjust a
+# color or to add a vendor. The first match wins.
+$VendorTable = @(
+    @{ Name = 'Dell';       Color = '#0076CE'; Server = 'dell';                   Switch = 'dell|os10|force10|powerswitch' }
+    @{ Name = 'Aruba';      Color = '#FF8300'; Server = '';                       Switch = 'aruba' }
+    @{ Name = 'HPE';        Color = '#01A982'; Server = 'hpe|hewlett';            Switch = 'hewlett|hpe|comware|flexfabric' }
+    @{ Name = 'Lenovo';     Color = '#E2231A'; Server = 'lenovo';                 Switch = 'lenovo|cnos' }
+    @{ Name = 'Cisco';      Color = '#049FD9'; Server = 'cisco';                  Switch = 'cisco|nx-os|ios-xe|^n\dk-|^ws-c|^c9\d{3}' }
+    @{ Name = 'Arista';     Color = '#1F3A68'; Server = '';                       Switch = 'arista|\beos\b|^dcs-' }
+    @{ Name = 'Juniper';    Color = '#84B135'; Server = '';                       Switch = 'juniper|junos|^qfx|^ex\d{4}' }
+    @{ Name = 'NVIDIA';     Color = '#76B900'; Server = 'nvidia';                 Switch = 'nvidia|mellanox|cumulus|onyx|^m?sn\d{4}' }
+    @{ Name = 'Huawei';     Color = '#C7000B'; Server = 'huawei|xfusion';         Switch = 'huawei|\bvrp\b|^ce\d{4}' }
+    @{ Name = 'Extreme';    Color = '#6E2C91'; Server = '';                       Switch = 'extreme|\bexos\b|\bvoss\b' }
+    @{ Name = 'Supermicro'; Color = '#1D4F91'; Server = 'supermicro|super micro'; Switch = 'supermicro' }
+    @{ Name = 'Fujitsu';    Color = '#E60012'; Server = 'fujitsu';                Switch = '' }
+    @{ Name = 'Inspur';     Color = '#0068B7'; Server = 'inspur';                 Switch = '' }
+    @{ Name = 'Intel';      Color = '#0071C5'; Server = 'intel';                  Switch = '' }
+    @{ Name = 'VMware';     Color = '#0091DA'; Server = 'vmware';                 Switch = 'vmware' }
+    @{ Name = 'SONiC';      Color = '#3B5998'; Server = '';                       Switch = 'sonic' }
+)
+
+# Dark text on a light color, white text on a dark one
+function Get-TextColor {
+    param([string]$Hex)
+    $h = $Hex.TrimStart('#')
+    $r = [Convert]::ToInt32($h.Substring(0, 2), 16); $g = [Convert]::ToInt32($h.Substring(2, 2), 16); $b = [Convert]::ToInt32($h.Substring(4, 2), 16)
+    if ((0.299 * $r + 0.587 * $g + 0.114 * $b) / 255 -gt 0.6) { return '#0a2540' }
+    return '#ffffff'
+}
+
+# Switch model from an LLDP system description:
+# "Arista Networks EOS version 4.30.1F running on an Arista DCS-7050SX3-48YC8" -> DCS-7050SX3-48YC8
+function Get-SwitchModel {
+    param([string]$Description)
+    if (-not $Description) { return "" }
+    $m = [regex]::Match($Description, '(?i)running on (an? )?(.+)$')
+    $t = if ($m.Success) { $m.Groups[2].Value } else { ($Description -split ',')[0] }
+    foreach ($v in $VendorTable) { $t = $t -replace "(?i)\b$($v.Name)\b( Networks| Inc\.?)?", '' }
+    return $t.Trim()
+}
+
+function Get-Vendor {
+    param([string]$Text, [ValidateSet('Server', 'Switch')][string]$Kind)
+    if (-not "$Text".Trim()) { return $null }
+    foreach ($v in $VendorTable) {
+        $pattern = $v[$Kind]
+        if ($pattern -and $Text -match "(?i)$pattern") { return [ordered]@{ n = $v.Name; c = $v.Color; tc = (Get-TextColor $v.Color) } }
+    }
+    return $null
+}
 
 #endregion
 
@@ -386,8 +451,14 @@ header p{color:#c9e4f7;margin:0 0 10px;font-size:14px}
 .bar button{font:600 13px "Segoe UI",sans-serif;min-height:38px;padding:0 14px;border-radius:19px;border:1px solid #2c4d70;background:#0f3157;color:#fff;cursor:pointer}
 .bar button[aria-pressed=true]{background:#fff;color:var(--sea)}
 .bar button:focus-visible{outline:3px solid #ff5c8a;outline-offset:2px}
-.stage{background:#f3f6fa;overflow:auto;border-bottom:1px solid var(--line)}
-#svg{display:block;min-width:1100px;width:100%;height:auto}
+.stage{position:relative;background:#f3f6fa;overflow:hidden;border-bottom:1px solid #d8e2ec;touch-action:none;cursor:grab;height:70vh}
+.stage.drag{cursor:grabbing}.stage:focus-visible{outline:3px solid #ff5c8a;outline-offset:-3px}
+#svg{display:block;width:100%;height:100%;user-select:none}
+.zoom{position:absolute;right:12px;top:12px;display:flex;gap:4px;align-items:center;background:#ffffff;border:1px solid #c9d6e3;border-radius:10px;padding:4px;box-shadow:0 2px 8px rgba(10,37,64,.15);cursor:default}
+.zoom button{min-width:36px;height:34px;border:0;border-radius:7px;background:#eef3f8;color:#0a2540;font:600 15px "Segoe UI",sans-serif;cursor:pointer;padding:0 10px}
+.zoom button:hover{background:#dbe7f3}.zoom button:focus-visible{outline:3px solid #ff5c8a}
+.zoom .zp{min-width:52px;text-align:center;font:600 12.5px "Segoe UI",sans-serif;color:#33506e}
+.zhint{position:absolute;left:12px;bottom:8px;font-size:12px;color:#6f8aa6;pointer-events:none;background:rgba(243,246,250,.85);padding:1px 6px;border-radius:6px}
 #svg a{cursor:pointer}#svg a:hover .card{stroke-width:2.5}
 .key{color:#33506e;font-size:13px;padding:8px 24px 14px;background:#f3f6fa;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
 .key i{display:inline-block;width:26px;height:4px;border-radius:2px;vertical-align:3px;margin-right:6px}
@@ -405,11 +476,12 @@ svg text{font-family:"Segoe UI",system-ui,sans-serif}
 @media(prefers-reduced-motion:no-preference){svg [data-d]{transition:opacity .2s}}
 </style></head><body>
 <header><h1 id="ttl"></h1><p id="sub"></p><div class="bar" id="bar"></div></header>
-<div class="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network overview"></svg></div>
+<div class="stage" id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network overview"></svg><div class="zoom"><button data-z="out" title="Zoom out (-)" aria-label="Zoom out">&#8722;</button><span class="zp">100%</span><button data-z="in" title="Zoom in (+)" aria-label="Zoom in">+</button><button data-z="width" title="Fit to the window width">Width</button><button data-z="fit" title="Whole diagram (0)">Fit</button><button data-z="one" title="Actual size">1:1</button></div><div class="zhint">Wheel: zoom · drag: pan · double-click: zoom in (Shift: out)</div></div>
 <div class="key" id="key"></div>
 <main><h2>Checks</h2><div class="grid" id="finds"></div>
 <h2>VMkernel networks</h2><div class="scroll"><table><thead><tr><th>Domain</th><th>Cluster</th><th>Service</th><th>VDS / switch</th><th>Port group</th><th>VLAN</th><th>Subnet</th><th>MTU</th><th>Hosts</th></tr></thead><tbody id="nets"></tbody></table></div>
-<h2>Switches</h2><div class="scroll"><table><thead><tr><th>Switch</th><th>Site</th><th>Platform</th><th>Mgmt address</th><th>Ports</th><th>Domains</th><th>Clusters</th></tr></thead><tbody id="sws"></tbody></table></div></main>
+<h2>ESXi hardware</h2><div class="scroll"><table><thead><tr><th>Domain</th><th>Cluster</th><th>Site</th><th>Hosts</th><th>Vendor</th><th>Model</th><th>ESXi</th></tr></thead><tbody id="hw"></tbody></table></div>
+<h2>Switches</h2><div class="scroll"><table><thead><tr><th>Switch</th><th>Vendor</th><th>Site</th><th>Platform</th><th>Mgmt address</th><th>Ports</th><th>Domains</th><th>Clusters</th></tr></thead><tbody id="sws"></tbody></table></div></main>
 <footer id="foot"></footer>
 <script>
 {
@@ -418,7 +490,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 document.getElementById('ttl').textContent=M.title;
 document.getElementById('sub').textContent=`${M.subtitle} · generated ${M.generated}`;
-document.getElementById('foot').textContent=`New-VcfNetworkOverview ${M.version} · Valentin Collin`;
+document.getElementById('foot').innerHTML=`New-VcfNetworkOverview ${esc(M.version)} · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · © ${esc(M.year)} Valentin Collin`;
 const o=[];
 const P=s=>{const t=s.tip?`<title>${esc(s.tip)}</title>`:'';
  if(s.t==='r')return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.r}" fill="${esc(s.f)}" stroke="${esc(s.s)}" stroke-width="${s.sw}"${s.da?` stroke-dasharray="${esc(s.da)}"`:''}${s.op?` fill-opacity="${s.op}"`:''}>${t}</rect>`;
@@ -430,16 +502,42 @@ arr(M.items).filter(i=>i.layer<2).forEach(i=>o.push(G(i)));
 arr(M.links).forEach(l=>{const my=(l.y1+l.y2)/2;
  o.push(`<g data-d="${esc(l.dom)}"><path d="M${l.x1},${l.y1} C${l.x1},${my} ${l.x2},${my} ${l.x2},${l.y2}" fill="none" stroke="${esc(l.c)}" stroke-width="${l.w}" stroke-opacity=".85"><title>${esc(l.tip)}</title></path><text class="halo" x="${l.lx}" y="${l.ly}" text-anchor="middle" fill="#33506e" font-size="11" font-weight="600">${esc(l.label)}${l.down?`<tspan fill="#c0264f"> · ${l.down} down</tspan>`:''}<title>${esc(l.tip)}</title></text></g>`)});
 arr(M.items).filter(i=>i.layer>=2).forEach(i=>o.push(G(i)));
-const svg=document.getElementById('svg');svg.setAttribute('viewBox',`0 0 ${M.W} ${M.H}`);svg.style.maxWidth=Math.max(M.W,1100)+'px';svg.innerHTML=o.join('');
+o.push(`<a href="mailto:valentin@vcollin.com"><text x="${M.W-16}" y="${M.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);const svg=document.getElementById('svg');svg.innerHTML=o.join('');
+function PZ(svg,stage){
+ const zp=stage.querySelector('.zp');let W=1,H=1,v={x:0,y:0,w:1,h:1},drag=null,moved=false;
+ const cw=()=>stage.clientWidth||1,ch=()=>stage.clientHeight||1;
+ const set=()=>{svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);zp.textContent=Math.round(cw()/v.w*100)+'%'};
+ const size=()=>{const nat=H*Math.min(1,cw()/W)+2;stage.style.height=Math.round(Math.max(380,Math.min(nat,innerHeight*.82)))+'px'};
+ const fit=()=>{const s=Math.min(cw()/W,ch()/H,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=(H-v.h)/2;set()};
+ const fitW=()=>{const s=Math.min(cw()/W,1);v.w=cw()/s;v.h=ch()/s;v.x=(W-v.w)/2;v.y=H>v.h?0:(H-v.h)/2;set()};
+ const zoom=(f,px=cw()/2,py=ch()/2)=>{const s=cw()/v.w,ns=Math.max(.05,Math.min(8,s*f));f=ns/s;const sx=v.x+px*v.w/cw(),sy=v.y+py*v.h/ch();v.w/=f;v.h/=f;v.x=sx-px*v.w/cw();v.y=sy-py*v.h/ch();set()};
+ const pos=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+ stage.tabIndex=0;
+ stage.addEventListener('wheel',e=>{e.preventDefault();const d=e.deltaY*(e.deltaMode===1?40:e.deltaMode===2?800:1);zoom(Math.exp(-d*.0015),...pos(e))},{passive:false});
+ stage.addEventListener('pointerdown',e=>{moved=false;if(e.button!==0||e.target.closest('.zoom'))return;drag={x:e.clientX,y:e.clientY,id:e.pointerId}});
+ stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!moved&&Math.hypot(dx,dy)<4)return;
+  if(!moved){moved=true;stage.setPointerCapture(drag.id);stage.classList.add('drag')}
+  v.x-=dx*v.w/cw();v.y-=dy*v.h/ch();drag.x=e.clientX;drag.y=e.clientY;set()});
+ const end=()=>{drag=null;stage.classList.remove('drag')};
+ stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+ stage.addEventListener('click',e=>{if(moved){e.preventDefault();e.stopPropagation();moved=false}},true);
+ stage.addEventListener('dblclick',e=>{if(e.target.closest('.zoom'))return;e.preventDefault();zoom(e.shiftKey?1/1.8:1.8,...pos(e))});
+ stage.querySelector('.zoom').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const z=b.dataset.z;
+  if(z==='in')zoom(1.4);else if(z==='out')zoom(1/1.4);else if(z==='fit')fit();else if(z==='width')fitW();else{const cx=v.x+v.w/2,cy=v.y+v.h/2;v.w=cw();v.h=ch();v.x=cx-v.w/2;v.y=cy-v.h/2;set()}});
+ stage.addEventListener('keydown',e=>{if(e.key==='+'||e.key==='=')zoom(1.25);else if(e.key==='-')zoom(.8);else if(e.key==='0')fit();else return;e.preventDefault()});
+ let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{size();fitW()},150)});
+ return{load(w,h){W=w;H=h;size();fitW()}};
+}
+PZ(svg,document.getElementById('stage')).load(M.W,M.H);
 const doms=arr(M.domains).map(d=>d.name),bar=document.getElementById('bar');let focus=null;
 if(doms.length>1){bar.innerHTML=doms.map(d=>`<button data-k="${esc(d)}" aria-pressed="false">${esc(d)}</button>`).join('');
  bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
   bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));
   svg.querySelectorAll('[data-d]').forEach(el=>{el.style.opacity=!focus||el.dataset.d.split('|').includes(focus)?1:.12})})}
-document.getElementById('key').innerHTML='<span>×N = N hosts with the same layout · ports and lines colored by speed · "8×25G" = 8 vmnics at 25G · red badge = warnings · hover for details, click a cluster for its LLD</span>'+arr(M.speeds).map(s=>`<span><i style="background:${esc(s.c)}"></i>${esc(s.l)}</span>`).join('')+arr(M.services).map(s=>`<span><b class="sv" style="background:${esc(s.c)}"></b>${esc(s.l)}</span>`).join('');
+document.getElementById('key').innerHTML='<span>×N = N hosts with the same layout · ports and lines colored by speed · "8×25G" = 8 vmnics at 25G · red badge = warnings · hover for details, click a cluster for its LLD</span>'+arr(M.speeds).map(s=>`<span><i style="background:${esc(s.c)}"></i>${esc(s.l)}</span>`).join('')+arr(M.services).map(s=>`<span><b class="sv" style="background:${esc(s.c)}"></b>${esc(s.l)}</span>`).join('')+arr(M.vendors).map(s=>`<span><b class="sv" style="background:${esc(s.c)};width:18px"></b>${esc(s.l)}</span>`).join('');
 document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
 const rows=(id,a)=>document.getElementById(id).innerHTML=arr(a).map(r=>`<tr>${Object.values(r).map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
-rows('nets',M.networks);rows('sws',M.switchTable);
+rows('nets',M.networks);rows('sws',M.switchTable);rows('hw',M.hardware);
 }
 </script></body></html>
 '@
@@ -568,6 +666,23 @@ foreach ($src in $sources) {
         $perSite = [ordered]@{}
         foreach ($hn in $clHosts) { $sk = $hostSite[$hn]; if (-not $perSite.Contains($sk)) { $perSite[$sk] = 0 }; $perSite[$sk]++ }
         $siteText = if ($perSite.Count -gt 1) { " · " + ((@($perSite.Keys) | ForEach-Object { "$(if ($_) { $_ } else { 'no site' }): $($perSite[$_])" }) -join ' · ') } elseif ($perSite.Count -eq 1 -and @($perSite.Keys)[0]) { " · site $(@($perSite.Keys)[0])" } else { "" }
+        # Server vendor and model per site, ESXi versions
+        $hostHw = @{}
+        foreach ($hn in $clHosts) {
+            $r0 = $cu | Where-Object { $_.VMHost -eq $hn } | Select-Object -First 1
+            $hostHw[$hn] = [PSCustomObject]@{ Vendor = "$($r0.HostVendor)".Trim(); Model = "$($r0.HostModel)".Trim(); Esxi = "$($r0.EsxiVersion)".Trim() }
+        }
+        $siteHw = @{}
+        foreach ($sk in @($perSite.Keys)) {
+            $hs = @($clHosts | Where-Object { $hostSite[$_] -eq $sk })
+            $vText = Get-Majority @($hs | ForEach-Object { $hostHw[$_].Vendor })
+            $mText = Get-Majority @($hs | ForEach-Object { $hostHw[$_].Model })
+            $siteHw[$sk] = [PSCustomObject]@{
+                Vendor = (Get-Vendor "$vText $mText" 'Server'); VendorText = $vText; Model = $mText
+                Mixed = (@($hs | ForEach-Object { "$($hostHw[$_].Vendor)|$($hostHw[$_].Model)" } | Sort-Object -Unique).Count -gt 1)
+                Esxi = @($hs | ForEach-Object { $hostHw[$_].Esxi } | Where-Object { $_ } | Sort-Object -Unique)
+            }
+        }
         $fds = @($cu | ForEach-Object { $_.VsanFaultDomain } | Where-Object { $_ } | Sort-Object -Unique)
         $fdText = if ($fds.Count -gt 1 -and $perSite.Count -lt 2) { " · FD $($fds -join '/')" } else { "" }
 
@@ -633,7 +748,7 @@ foreach ($src in $sources) {
         $safeCluster = $clName -replace '[\\/:*?"<>|]', '_'
         $lld = "$($src.Prefix)-$safeCluster-LLD.html"
         $clusterInfo.Add([PSCustomObject]@{
-            Domain = $src.Name; Name = $clName; Hosts = $clHosts.Count; PerSite = $perSite; NicSpeeds = $nicSpeeds
+            Domain = $src.Name; Name = $clName; Hosts = $clHosts.Count; PerSite = $perSite; NicSpeeds = $nicSpeeds; SiteHw = $siteHw
             Line2 = "$($clHosts.Count) host(s)$siteText$fdText"
             Line3 = "$nicText per host · $($vdsNames.Count) VDS$(if ($vssCount) { " + $vssCount vSS" })"
             VdsNames = $vdsNames; VdsSwitches = $vdsSwitches; Services = $services.ToArray(); Links = $links
@@ -651,6 +766,8 @@ foreach ($sn in $switchNames) {
     $switchInfo[$sn] = [PSCustomObject]@{
         Platform = "$($ex.CdpPlatform)"; Mgmt = "$($ex.NeighborMgmtAddress)"; Mtu = "$($ex.CdpMtu)"; Source = "$($ex.NeighborSource)"
         Ports = @($rows | ForEach-Object { $_.NeighborPort } | Where-Object { $_ } | Sort-Object -Unique).Count
+        Vendor = (Get-Vendor "$($ex.CdpPlatform) $($ex.CdpSoftwareVersion) $($ex.LldpSystemDescription)" 'Switch')
+        Model = $(if ($ex.CdpPlatform) { "$($ex.CdpPlatform)" } else { Get-SwitchModel "$($ex.LldpSystemDescription)" })
         TopSpeed = [int](Get-Majority @($rows | Where-Object { "$($_.LinkUp)" -eq 'True' } | ForEach-Object { "$($_.SpeedMb)" }))
     }
 }
@@ -684,20 +801,27 @@ function New-PText {
 # ESXi server icon: header band, drive bays, vmnic ports colored by speed, "xN" badge
 # when the icon stands for several hosts (stacked frames behind)
 function Get-ServerShapes {
-    param([double]$X, [double]$Y, [int]$Count, [object[]]$Nics)
+    param([double]$X, [double]$Y, [int]$Count, [object[]]$Nics, $Hw)
     $W = $OV_SRV_W; $H = $OV_SRV_H
+    $band = '#0a2540'; $bandText = '#ffffff'; $title = 'ESXi'
+    if ($Hw -and $Hw.Vendor) { $band = $Hw.Vendor.c; $bandText = $Hw.Vendor.tc; $title = $Hw.Vendor.n }
     $out = @()
     if ($Count -gt 1) {
         $out += New-PRect ($X + 10) ($Y - 10) $W $H 7 '#ffffff' '#a9bccf' 1.2
         $out += New-PRect ($X + 5) ($Y - 5) $W $H 7 '#ffffff' '#6f8aa6' 1.2
     }
     $out += New-PRect $X $Y $W $H 7 '#ffffff' '#0a2540' 1.6
-    $out += New-PRect $X $Y $W 17 7 '#0a2540' '#0a2540' 1
-    $out += New-PRect $X ($Y + 9) $W 8 0 '#0a2540' '#0a2540' 1
-    $out += New-PText ($X + 9) ($Y + 13) 'ESXi' 10.5 $true '#ffffff' 'start'
-    $out += New-PCircle ($X + $W - 11) ($Y + 8.5) 3 '#19c98f' 'none' 0
-    $out += New-PCircle ($X + $W - 21) ($Y + 8.5) 3 '#3b8bff' 'none' 0
-    for ($i = 0; $i -lt 4; $i++) { $out += New-PRect ($X + 9 + $i * 24.5) ($Y + 24) 20 8 2 '#d8e2ec' 'none' 0 }
+    $out += New-PRect $X $Y $W 17 7 $band $band 1
+    $out += New-PRect $X ($Y + 9) $W 8 0 $band $band 1
+    $out += New-PText ($X + 9) ($Y + 13) $title 10.5 $true $bandText 'start'
+    $out += New-PCircle ($X + $W - 11) ($Y + 8.5) 3 '#19c98f' '#ffffff' 0.8
+    if ($title -ne 'ESXi') { $out += New-PText ($X + $W - 19) ($Y + 13) 'ESXi' 8.5 $true $bandText 'end' }
+    if ($Hw -and $Hw.Model) {
+        $m = "$($Hw.Model)" -replace '^ProLiant\s+', ''; if ($m.Length -gt 21) { $m = $m.Substring(0, 20) + '…' }
+        $out += New-PText ($X + 9) ($Y + 31) $m 9.5 $true '#33506e' 'start'
+    } else {
+        for ($i = 0; $i -lt 4; $i++) { $out += New-PRect ($X + 9 + $i * 24.5) ($Y + 24) 20 8 2 '#d8e2ec' 'none' 0 }
+    }
     $n = @($Nics).Count
     if ($n) {
         $pw = [math]::Min(14, ($W - 18 - ($n - 1) * 4) / $n); $px = $X + 9
@@ -718,12 +842,18 @@ function Get-ServerShapes {
 function Get-SwitchShapes {
     param($Box)
     $si = $switchInfo[$Box.name]
-    $out = @(New-PRect $Box.x $Box.y $Box.w $Box.h 6 '#0a2540' '#0a2540' 1)
+    $body = '#0a2540'; $bodyText = '#ffffff'
+    if ($si.Vendor) { $body = $si.Vendor.c; $bodyText = $si.Vendor.tc }
+    $out = @(New-PRect $Box.x $Box.y $Box.w $Box.h 6 $body $body 1)
+    $label = (@($(if ($si.Vendor) { $si.Vendor.n }), $si.Model) | Where-Object { $_ }) -join ' · '
+    if ($label.Length -gt 30) { $label = $label.Substring(0, 29) + '…' }
+    $out += New-PText ($Box.x + 10) ($Box.y + 13) $label 9.5 $true $bodyText 'start'
+    $out += New-PRect ($Box.x + 5) ($Box.y + 18) ($Box.w - 10) ($Box.h - 23) 4 '#0a2540' 'none' 0
     $lit = [math]::Min(32, [int]$si.Ports)
     $col = (Get-SpeedClass $si.TopSpeed).Color
     for ($i = 0; $i -lt 32; $i++) {
         $px = $Box.x + 11 + ($i % 16) * 10.4
-        $py = $Box.y + $(if ($i -lt 16) { 10 } else { 23 })
+        $py = $Box.y + $(if ($i -lt 16) { 21 } else { 33 })
         $out += New-PRect $px $py 7 7 1 $(if ($i -lt $lit) { $col } else { '#2c4d70' }) 'none' 0
     }
     $ty = if ($Box.bottom) { $Box.y + $Box.h + 17 } else { $Box.y - 8 }
@@ -852,7 +982,7 @@ function New-OverviewModel {
             })
         }
     }
-    $diagH = if ($twoSites) { $bottomRowY + $OV_SW_H + 56 } else { $domBottom + 40 }
+    $diagH = if ($twoSites) { $bottomRowY + $OV_SW_H + 80 } else { $domBottom + 64 }
 
     # Links, with spread anchors on the cards and the switches
     $swOf = @{}; foreach ($s in $swBoxes) { $swOf[$s.name] = $s }
@@ -932,7 +1062,7 @@ function New-OverviewModel {
         $total = $siteKeys.Count * $OV_SRV_W + ($siteKeys.Count - 1) * $OV_SRV_G
         $sx = $k.x + ($k.w - $total) / 2 - 4
         foreach ($sk in $siteKeys) {
-            $p += @(Get-ServerShapes $sx ($k.y + $OV_SRV_Y) $c.PerSite[$sk] $c.NicSpeeds)
+            $p += @(Get-ServerShapes $sx ($k.y + $OV_SRV_Y) $c.PerSite[$sk] $c.NicSpeeds $c.SiteHw[$sk])
             if ($sk -or $siteKeys.Count -gt 1) {
                 $p += (New-PText ($sx + $OV_SRV_W / 2) ($k.y + $OV_SRV_Y + $OV_SRV_H + 26) $(if ($sk) { $sk } else { 'no site' }) 11.5 $true '#4b6178' 'middle')
             }
@@ -956,7 +1086,8 @@ function New-OverviewModel {
             }
             $py += 28
         }
-        $tip = "$($c.Name) · $($c.Domain)`n$($c.Line2)`n$($c.Line3)$(if ($warnTexts.Count) { "`n⚠ " + ($warnTexts -join "`n⚠ ") })$(if ($href) { "`nClick: open the LLD" })"
+        $hwLines = @($siteKeys | ForEach-Object { $hw = $c.SiteHw[$_]; if ($hw -and ($hw.VendorText -or $hw.Model)) { "$(if ($_) { "$_ : " })$($hw.VendorText) $($hw.Model)$(if ($hw.Mixed) { ' (mixed)' })$(if ($hw.Esxi.Count) { ' · ESXi ' + ($hw.Esxi -join ', ') })" } })
+        $tip = "$($c.Name) · $($c.Domain)`n$($c.Line2)`n$($c.Line3)$(if ($hwLines.Count) { "`n" + ($hwLines -join "`n") })$(if ($warnTexts.Count) { "`n⚠ " + ($warnTexts -join "`n⚠ ") })$(if ($href) { "`nClick: open the LLD" })"
         $items.Add([ordered]@{ layer = 4; d = $c.Domain; tip = $tip; href = $href; p = $p })
     }
 
@@ -1009,17 +1140,26 @@ function New-OverviewModel {
     }
     $switchTable = foreach ($s in $swBoxes) {
         $si = $switchInfo[$s.name]
-        [ordered]@{ n = $s.name; s = $switchSite[$s.name]; p = $si.Platform; m = $si.Mgmt; po = $si.Ports; d = ($s.doms -replace '\|', ', ')
+        [ordered]@{ n = $s.name; v = $(if ($si.Vendor) { $si.Vendor.n } else { '' }); s = $switchSite[$s.name]; p = $si.Platform; m = $si.Mgmt; po = $si.Ports; d = ($s.doms -replace '\|', ', ')
             c = (@($cls | Where-Object { $_.Links.Contains($s.name) } | ForEach-Object { $_.Name }) -join ', ') }
     }
+    $hardware = foreach ($c in $cls) {
+        foreach ($sk in @($c.PerSite.Keys)) {
+            $hw = $c.SiteHw[$sk]
+            [ordered]@{ d = $c.Domain; c = $c.Name; s = $sk; h = $c.PerSite[$sk]; v = $hw.VendorText; m = "$($hw.Model)$(if ($hw.Mixed) { ' (mixed)' })"; e = ($hw.Esxi -join ', ') }
+        }
+    }
+    $vendorLegend = @{}
+    foreach ($c in $cls) { foreach ($hw in $c.SiteHw.Values) { if ($hw.Vendor) { $vendorLegend[$hw.Vendor.n] = $hw.Vendor.c } } }
+    foreach ($s in $swBoxes) { $v = $switchInfo[$s.name].Vendor; if ($v) { $vendorLegend[$v.n] = $v.c } }
     $speedLegend = @($speedsUsed.Values | Sort-Object { @('1g', '10g', '25g', '50g', '100g', 'down').IndexOf($_.Key) } | ForEach-Object { [ordered]@{ c = $_.Color; l = $_.Label } })
     $svcLegend = @($CatOrder | Where-Object { $_ -ne 'unk' } | Where-Object { $k2 = $_; @($cls | Where-Object { @($_.Services | Where-Object { $_.Cat -eq $k2 }).Count }).Count } | ForEach-Object { [ordered]@{ c = $Categories[$_].Color; l = $Categories[$_].Label } })
 
     return [ordered]@{
-        title = $ViewTitle; subtitle = $Subtitle; generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion
+        title = $ViewTitle; subtitle = $Subtitle; generated = (Get-Date -Format "yyyy-MM-dd HH:mm"); version = $ScriptVersion; year = (Get-Date).Year
         W = [math]::Round($diagW); H = [math]::Round($diagH)
         domains = @($domainBoxes | ForEach-Object { [ordered]@{ name = $_.name } }); items = $items.ToArray(); links = $linkObjs.ToArray()
-        findings = $findings.ToArray(); networks = @($networks); switchTable = @($switchTable); speeds = $speedLegend; services = $svcLegend
+        findings = $findings.ToArray(); networks = @($networks); switchTable = @($switchTable); hardware = @($hardware); vendors = @($vendorLegend.Keys | Sort-Object | ForEach-Object { [ordered]@{ l = $_; c = $vendorLegend[$_] } }); speeds = $speedLegend; services = $svcLegend
     }
 }
 
@@ -1087,7 +1227,8 @@ function Write-OverviewDrawIo {
     }
     foreach ($it in @($Model.items | Where-Object { $_.layer -ge 2 })) { Add-Item $it }
     $ly = $Model.H + 10; $lx = 40
-    Add-Box "<b>$(ConvertTo-XmlText $Model.title)</b> · $(ConvertTo-XmlText $Model.subtitle) · $($Model.generated) · New-VcfNetworkOverview $ScriptVersion" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1100 22 "" ""
+    Add-Box "<b>$(ConvertTo-XmlText $Model.title)</b> · $(ConvertTo-XmlText $Model.subtitle) · $($Model.generated) · New-VcfNetworkOverview $ScriptVersion · Made by valentin@vcollin.com · © $($Model.year) Valentin Collin" "$($txt)fontSize=12;fontColor=#0a2540;" $lx $ly 1300 22 "" ""
+    Add-Box "Made by valentin@vcollin.com · © $($Model.year) Valentin Collin" "$($txt)align=right;fontSize=12;fontStyle=1;fontColor=#6f8aa6;" ($Model.W - 420) ($Model.H - 28) 400 20 "" ""
     $ly += 30
     foreach ($s in $Model.speeds) {
         $script:cid++

@@ -108,8 +108,9 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.1.1
     Changelog:
+      1.1.1 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright in the index footer.
       1.1.0 (2026-12-16) - Network overview: global view and one view per workload domain
                            (New-VcfNetworkOverview.ps1), domains.csv, links in index.html.
       1.0.0 (2026-12-16) - First version: SDDC Manager domains / vCenters (or -VCenterServer
@@ -168,7 +169,7 @@ param(
     [switch]$SkipCertificateCheck
 )
 
-$ScriptVersion = "1.1.0"
+$ScriptVersion = "1.1.1"
 
 #region --- Helper Functions ---
 
@@ -445,7 +446,7 @@ footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
 <header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
 <main>$globalBlock$($rows -join "`n")</main>
-<footer>Get-VcfNetworkMap $ScriptVersion · Valentin Collin</footer>
+<footer>Get-VcfNetworkMap $ScriptVersion · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · &copy; $((Get-Date).Year) Valentin Collin</footer>
 </body></html>
 "@
 $indexPath = Join-Path $OutputFolder "index.html"
