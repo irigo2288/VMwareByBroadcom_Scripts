@@ -31,13 +31,16 @@
       6. Capacity of the vSAN datastore (VsanQuerySpaceUsage): total, free, efficiency ratio
          and, for each storage policy in use, the what-if capacity computed by vCenter
       7. Storage policies in use (VM home of the VMs on the vSAN datastore) with their rules
+      8. vSAN capacity thresholds (warning / error, the ones of the vSAN capacity view) and the
+         last vSAN Skyline health results (read from the vCenter cache: no test is run)
 
-    Five CSV files are written (";" delimiter, UTF-8):
+    Six CSV files are written (";" delimiter, UTF-8):
       <prefix>-VsanClusters.csv  one row per vSAN cluster
       <prefix>-VsanHosts.csv     one row per host (and one per witness host)
       <prefix>-VsanDisks.csv     one row per vSAN disk
       <prefix>-VsanNetwork.csv   one row per host VMkernel adapter
       <prefix>-VsanPolicies.csv  one row per storage policy in use
+      <prefix>-VsanHealth.csv    one row per vSAN health test (last cached result)
 
 .PARAMETER vCenterServer
     FQDN or IP of the vCenter server. Not needed if already connected
@@ -92,8 +95,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.3
+    Version : 1.1.0
     Changelog:
+      1.1.0 (2026-12-17) - vSAN capacity thresholds (warning / error of the vSAN capacity view:
+                           WarningThresholdGB, ErrorThresholdGB, CustomThreshold columns) and
+                           last cached vSAN health results (OverallHealth column, VsanHealth.csv).
       1.0.3 (2026-12-17) - Fix: "Index operation failed" on a VMkernel adapter whose port group has
                            no active uplink in its teaming (empty NIC order).
       1.0.2 (2026-12-17) - The vCenter account is asked with Read-Host in the console: the Windows
@@ -286,6 +292,7 @@ Write-Log "$($vsanClusters.Count) vSAN cluster(s) in scope on $($server.Name)"
 
 $configSystem  = Get-VsanApi "VsanVcClusterConfigSystem-vsan-cluster-config-system"
 $spaceSystem   = Get-VsanApi "VsanSpaceReportSystem-vsan-cluster-space-report-system"
+$healthSystem  = Get-VsanApi "vsan-cluster-health-system"
 $stretchSystem = Get-VsanApi "VsanVcStretchedClusterSystem-vsan-stretched-cluster-system"
 
 $dvpgByKey = @{}
@@ -304,6 +311,7 @@ $hostReport    = [System.Collections.Generic.List[PSCustomObject]]::new()
 $diskReport    = [System.Collections.Generic.List[PSCustomObject]]::new()
 $netReport     = [System.Collections.Generic.List[PSCustomObject]]::new()
 $policyReport  = [System.Collections.Generic.List[PSCustomObject]]::new()
+$healthReport  = [System.Collections.Generic.List[PSCustomObject]]::new()
 
 $hostProps = @(
     "Name", "Runtime.ConnectionState", "Runtime.InMaintenanceMode",
@@ -353,6 +361,43 @@ foreach ($cl in $vsanClusters) {
         try { $space = $spaceSystem.VsanQuerySpaceUsage($clMoRef, $null, $false) } catch { Write-Log "$($cl.Name): VsanQuerySpaceUsage failed: $($_.Exception.Message)" "WARN" }
     }
     $ratio = Get-Prop $space @('SpaceEfficiencyRatio')
+    $threshold = Get-Prop $space @('CapacityHealthThreshold')
+
+    # --- 8. vSAN health: last cached results (fetchFromCache), no test is run ---
+    # The method has more parameters in each vSAN release: call it by reflection, with the
+    # cluster and fetchFromCache = true, every other parameter null.
+    $overallHealth = ""
+    if ($healthSystem) {
+        try {
+            $method = $healthSystem.GetType().GetMethods() | Where-Object { $_.Name -eq 'VsanQueryVcClusterHealthSummary' } | Sort-Object { $_.GetParameters().Count } -Descending | Select-Object -First 1
+            if (-not $method) { throw "VsanQueryVcClusterHealthSummary not found" }
+            $callArgs = foreach ($prm in $method.GetParameters()) {
+                switch -Regex ($prm.Name) {
+                    '^cluster$'        { $clMoRef }
+                    '^fetchFromCache$' { $true }
+                    default            { $null }
+                }
+            }
+            $summary = $method.Invoke($healthSystem, [object[]]@($callArgs))
+            $overallHealth = "$(Get-Prop $summary @('OverallHealth'))"
+            foreach ($grp in @(Get-Prop $summary @('Groups'))) {
+                if (-not $grp) { continue }
+                foreach ($test in @(Get-Prop $grp @('GroupTests'))) {
+                    if (-not $test) { continue }
+                    $healthReport.Add([PSCustomObject][ordered]@{
+                        Cluster = $cl.Name
+                        Group   = "$(Get-Prop $grp @('GroupName'))"
+                        Test    = "$(Get-Prop $test @('TestName'))"
+                        Health  = "$(Get-Prop $test @('TestHealth'))"
+                        Description = "$(Get-Prop $test @('TestShortDescription'))"
+                    })
+                }
+            }
+            Write-Log "$($cl.Name): vSAN health $overallHealth, $(@($healthReport | Where-Object { $_.Cluster -eq $cl.Name -and $_.Health -in @('yellow', 'red') }).Count) test(s) yellow or red"
+        } catch {
+            Write-Log "$($cl.Name): vSAN health summary not read: $($_.Exception.Message)" "WARN"
+        }
+    }
     $vsanDs = Get-Datastore -Server $server -RelatedObject $cl -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'vsan' } | Select-Object -First 1
 
     # --- 3, 4, 5. Hosts, disks, network ---
@@ -604,6 +649,10 @@ foreach ($cl in $vsanClusters) {
         TotalGB               = if ($space) { [math]::Round([double](Get-Prop $space @('TotalCapacityB')) / 1e9) } else { "" }
         FreeGB                = if ($space) { [math]::Round([double](Get-Prop $space @('FreeCapacityB')) / 1e9) } else { "" }
         EfficiencyRatio       = if ($ratio) { "$(Get-Prop $ratio @('OverallRatio'))" } else { "" }
+        WarningThresholdGB    = if ($threshold -and (Get-Prop $threshold @('YellowValue'))) { [math]::Round([double](Get-Prop $threshold @('YellowValue')) / 1e9) } else { "" }
+        ErrorThresholdGB      = if ($threshold -and (Get-Prop $threshold @('RedValue'))) { [math]::Round([double](Get-Prop $threshold @('RedValue')) / 1e9) } else { "" }
+        CustomThreshold       = if ($threshold) { ConvertTo-YesNo (Get-Prop $threshold @('Enabled')) } else { "" }
+        OverallHealth         = $overallHealth
         Deduplication         = if ($de) { ConvertTo-YesNo $de.DedupEnabled } else { "" }
         Compression           = if ($de) { ConvertTo-YesNo $de.CompressionEnabled } else { "" }
         Encryption            = if ($enc) { ConvertTo-YesNo $enc.EncryptionEnabled } else { "" }
@@ -627,7 +676,8 @@ $exports = @(
     @{ Rows = $hostReport;    Name = "VsanHosts" },
     @{ Rows = $diskReport;    Name = "VsanDisks" },
     @{ Rows = $netReport;     Name = "VsanNetwork" },
-    @{ Rows = $policyReport;  Name = "VsanPolicies" }
+    @{ Rows = $policyReport;  Name = "VsanPolicies" },
+    @{ Rows = $healthReport;  Name = "VsanHealth" }
 )
 foreach ($export in $exports) {
     $path = Join-Path $OutputFolder "$FilePrefix-$($export.Name).csv"

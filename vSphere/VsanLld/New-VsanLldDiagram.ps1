@@ -75,8 +75,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.1
+    Version : 1.1.0
     Changelog:
+      1.1.0 (2026-12-17) - Usage bar (total, used, free) with the warning / error thresholds of the
+                           vSAN capacity view; vSAN health tests in yellow / red first in the
+                           checks; switches stacked one per line with their short name (readable).
       1.0.1 (2026-12-17) - Fix: "No cluster to draw" on Windows PowerShell 5.1 when the reports hold
                            one vSAN cluster (one CSV row has no Count in 5.1).
       1.0.0 (2026-12-17) - First version: one view per cluster (HTML + draw.io), sites / fault
@@ -111,7 +114,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.1"
+$ScriptVersion = "1.1.0"
 
 #region --- Helper Functions ---
 
@@ -262,6 +265,7 @@ $inHosts    = @(Import-DelimitedFile "$prefix-VsanHosts.csv")
 $inDisks    = @(Import-DelimitedFile "$prefix-VsanDisks.csv")
 $inNet      = @(Import-DelimitedFile "$prefix-VsanNetwork.csv")
 $inPolicies = @(Import-DelimitedFile "$prefix-VsanPolicies.csv")
+$inHealth   = @(Import-DelimitedFile "$prefix-VsanHealth.csv")
 if ($ClusterName) { $inClusters = @($inClusters | Where-Object { $n = $_.Cluster; @($ClusterName | Where-Object { $n -like $_ }).Count -gt 0 }) }
 if (-not $inClusters.Count) {
     Write-Log "No cluster to draw." "WARN"
@@ -458,11 +462,22 @@ foreach ($c in $inClusters) {
     }
     if ($mode -in @('Stretched', '2-node') -and -not $witHost) { & $addFinding 'warn' 'Witness not found' 'The witness host was not collected.' }
     $total = ConvertTo-Number $c.TotalGB; $free = ConvertTo-Number $c.FreeGB
+    $warnGb = ConvertTo-Number $c.WarningThresholdGB; $errGb = ConvertTo-Number $c.ErrorThresholdGB
     if ($total -gt 0) {
-        $pct = [math]::Round(100 * ($total - $free) / $total)
-        if ($pct -ge 70) { & $addFinding 'warn' 'vSAN datastore filling up' "$pct % used: keep free space for rebuilds and policy changes (reserve)." }
+        $usedGb = $total - $free
+        $pct = [math]::Round(100 * $usedGb / $total)
+        if ($errGb -gt 0 -and $usedGb -ge $errGb) { & $addFinding 'warn' 'Above the vSAN error threshold' "$pct % used ($([math]::Round($usedGb / 1000, 1)) TB): above the error threshold of the vSAN capacity view ($([math]::Round($errGb / 1000, 1)) TB)." }
+        elseif ($warnGb -gt 0 -and $usedGb -ge $warnGb) { & $addFinding 'warn' 'Above the vSAN warning threshold' "$pct % used ($([math]::Round($usedGb / 1000, 1)) TB): above the warning threshold of the vSAN capacity view ($([math]::Round($warnGb / 1000, 1)) TB)." }
+        elseif ($warnGb -gt 0) { & $addFinding 'ok' 'Below the vSAN warning threshold' "$pct % used, warning at $([math]::Round($warnGb / 1000, 1)) TB, error at $([math]::Round($errGb / 1000, 1)) TB$(if ($c.CustomThreshold -eq 'Yes') { ' (custom thresholds)' })." }
+        elseif ($pct -ge 70) { & $addFinding 'warn' 'vSAN datastore filling up' "$pct % used: keep free space for rebuilds and policy changes (reserve)." }
         else { & $addFinding 'ok' 'Free capacity' "$pct % of the vSAN datastore used." }
     }
+    # vSAN Skyline health: last results cached in vCenter, yellow and red tests first in the checks
+    $healthBad = @($inHealth | Where-Object { $_.Cluster -eq $cName -and $_.Health -in @('red', 'yellow') } | Sort-Object { if ($_.Health -eq 'red') { 0 } else { 1 } }, Group, Test)
+    $healthFinds = @($healthBad | ForEach-Object { [ordered]@{ l = 'warn'; t = "vSAN health: $($_.Test)"; x = "$($_.Group) · $($_.Health.ToUpper()) (last result in the vSAN health service)"; h = $_.Health } })
+    $healthAll = @($inHealth | Where-Object { $_.Cluster -eq $cName })
+    if ($healthAll.Count -and -not $healthBad.Count) { & $addFinding 'ok' 'vSAN health' "$($healthAll.Count) health tests green." }
+    if ($healthFinds.Count) { $all = @($healthFinds) + @($findings); $findings.Clear(); foreach ($f1 in $all) { $findings.Add($f1) } }
 
     $wTraffic = @($dataHosts | ForEach-Object { $_.vmks | Where-Object { $_.svc -contains 'vsanWitness' } | ForEach-Object { $_.vmk } } | Sort-Object -Unique)
     $witness = $null
@@ -479,6 +494,7 @@ foreach ($c in $inClusters) {
     $models.Add([ordered]@{
         id = $cName; dc = $c.Datacenter; vc = $c.VCenter; vcv = $c.VCenterVersion; arch = $c.Architecture; mode = $mode
         ds = $c.Datastore; total = $total / 1000; free = $free / 1000; ratio = $c.EfficiencyRatio
+        warnAt = $warnGb / 1000; errAt = $errGb / 1000; customThr = ($c.CustomThreshold -eq 'Yes'); health = "$($c.OverallHealth)"
         esxi = ($verSet -join ', '); hosts = @($dataHosts); witness = $witness; zones = $zones
         raw = $raw; reserve = $reserve; views = @($views); feat = @($feat); finds = @($findings)
         file = "$filePrefix-$(& $safeName $cName)-vSAN-LLD"
@@ -559,14 +575,14 @@ function hostCard(h,x,y,count,members){const w=300,bh=26+30*rows(h),ch=cardH(h),
  if(h.note)o+=`<text x="${x+w+4}" y="${y+88+bh-4}" text-anchor="end" font-size="10.5" font-weight="700" fill="#c0264f">⚠ ${esc(h.note)}</text>`;
  const vy=y+ch-36;o+=`<g data-k="vsan"><rect x="${x+12}" y="${vy}" width="${w}" height="26" rx="5" fill="#fff" stroke="#b8c7d6"/><rect x="${x+12}" y="${vy}" width="5" height="26" fill="${h.vsan?C.vsan:'#ff5c8a'}"/><text class="fit" data-w="${w-20}" x="${x+24}" y="${vy+17}" font-size="11.5" fill="#0a2540"><tspan font-weight="700" fill="#0f8a62">vSAN</tspan> ${esc(h.vsan||'no vSAN VMkernel adapter')}</text></g></g>`;
  return o}
-function sw(x,y,w,name,info){let o=`<g><title>${esc(name)}</title><rect x="${x}" y="${y}" width="${w}" height="30" rx="3" fill="#d2561f" stroke="#8a3412"/>`;const n=Math.max(6,Math.floor((w-20)/10));for(let i=0;i<n;i++)o+=`<rect x="${x+10+i*((w-20)/n)}" y="${y+8}" width="${(w-20)/n-3}" height="14" fill="#3a3f47"/>`;
- return o+`<text class="fit" data-w="${w}" x="${x}" y="${y+46}" font-size="12" font-weight="700" fill="#0a2540">${esc(name)}</text><text x="${x}" y="${y+61}" font-size="11" fill="#4b6178">${esc(info)}</text></g>`}
+const short=n=>/^\d+\.\d+\.\d+\.\d+$/.test(n)?n:String(n).split('.')[0];
+function sw(x,y,w,name){return `<g><title>${esc(name)} (CDP / LLDP)</title><rect x="${x}" y="${y}" width="${w}" height="24" rx="4" fill="#d2561f" stroke="#8a3412"/><circle cx="${x+w-10}" cy="${y+12}" r="3" fill="#19c98f"/><text class="fit" data-w="${w-26}" x="${x+8}" y="${y+16.5}" font-size="12.5" font-weight="700" fill="#fff">${esc(short(name))}</text></g>`}
 function slotDraw(x,y,s){const c=C[s.k]||C.mgmt;let o=`<g data-k="${s.k}"><title>${esc(arr(s.vmks).join(', '))}: ${esc(arr(s.svc).join(', '))}\nuplinks ${esc(arr(s.nics).join(', '))}</title>`;const tot=s.n+s.sb;
  for(let i=0;i<tot;i++){const ax=x+i*14,sb=i>=s.n;o+=`<path d="M${ax} ${y} V${y+70}" stroke="${c}" stroke-width="5"${sb?' stroke-dasharray="8 5"':''}/><path d="M${ax-7} ${y+8} L${ax} ${y-2} L${ax+7} ${y+8}Z M${ax-7} ${y+62} L${ax} ${y+72} L${ax+7} ${y+62}Z" fill="${c}"/>`}
  const tx=x+tot*14+6;o+=`<text x="${tx}" y="${y+26}" font-size="13" font-weight="700" fill="#0a2540">${s.n} × ${spd(s.spd)}${s.sb?` <tspan font-weight="400" font-size="11">+ ${s.sb} standby</tspan>`:''}</text><text class="fit" data-w="${200-tot*14}" x="${tx}" y="${y+42}" font-size="11.5" fill="#33506e">${esc(arr(s.svc).join(' · '))}</text><text x="${tx}" y="${y+57}" font-size="10.5" fill="#6f8aa6">${esc(arr(s.vmks).join(', '))}</text></g>`;
  const sws=arr(s.sw),ys=y+92;
- if(!sws.length)o+=M.mode==='2-node'&&s.k==='vsan'?`<rect x="${x-8}" y="${ys}" width="206" height="30" rx="6" fill="none" stroke="${c}" stroke-dasharray="5 4"/><text x="${x}" y="${ys+19}" font-size="11.5" fill="#33506e">direct connect? no switch seen</text>`:sw(x-8,ys,206,'switch not seen','no CDP / LLDP on these uplinks');
- else{const k=Math.min(2,sws.length),w=(206-10*(k-1))/k;for(let i=0;i<k;i++)o+=sw(x-8+i*(w+10),ys,w,sws[i]+(i===k-1&&sws.length>k?` +${sws.length-k}`:''),'CDP / LLDP')}
+ if(!sws.length)o+=`<rect x="${x-8}" y="${ys}" width="206" height="24" rx="4" fill="none" stroke="${c}" stroke-dasharray="5 4"/><text x="${x}" y="${ys+16}" font-size="11.5" fill="#33506e">${M.mode==='2-node'&&s.k==='vsan'?'direct connect? no switch seen':'switch not seen (no CDP / LLDP)'}</text>`;
+ else{const k=Math.min(3,sws.length);for(let i=0;i<k;i++)o+=sw(x-8,ys+i*30,206,sws[i]);if(sws.length>k)o+=`<text x="${x-8}" y="${ys+k*30+12}" font-size="11.5" fill="#33506e"><title>${esc(sws.slice(k).join(', '))}</title>+ ${sws.length-k} more switch${sws.length-k>1?'es':''}</text>`}
  return o}
 function draw(){
  const zones=arr(M.zones).filter(z=>st.s==='all'||z.n===st.s),o=[];
@@ -583,19 +599,23 @@ function draw(){
   o.push(`<rect x="${x0}" y="${top}" width="${q.zw}" height="${zhMax}" rx="16" fill="${alt?'#f1e8fb':'#e6f0fb'}" stroke="${alt?'#8a4fd0':'#3b78c4'}" stroke-dasharray="6 4"/><text x="${x0+18}" y="${top+30}" font-size="20" font-weight="300" fill="#0a2540">${esc(z.title)} · ${esc(z.r)}</text><text x="${x0+q.zw-18}" y="${top+30}" text-anchor="end" font-size="12.5" fill="#33506e">${q.hs.length} host${q.hs.length>1?'s':''}${z.fd?' · fault domain '+esc(z.fd):''} · ${fmt(q.hs.reduce((a,h)=>a+h.raw,0))} raw</text>`);
   q.list.forEach((e,i)=>o.push(hostCard(e.h,x0+18+(i%q.cols)*340,top+50+Math.floor(i/q.cols)*q.ch,e.count,e.members)));
   const sy=top+zhMax+22;arr(z.slots).forEach((s,i)=>o.push(slotDraw(x0+40+i*230,sy,s)));
-  maxY=Math.max(maxY,sy+92+(arr(z.slots).length?70:0));
+  const swRows=Math.max(1,...arr(z.slots).map(s=>Math.min(3,arr(s.sw).length)+(arr(s.sw).length>3?1:0)));maxY=Math.max(maxY,sy+92+(arr(z.slots).length?swRows*30:0));
   if(M.witness)o.push(`<g data-k="wit"><path d="M${cx+(x0+q.zw/2<cx?-120:x0+q.zw/2>cx?120:0)} 152 L${x0+q.zw/2} ${top}" stroke="${C.wit}" stroke-width="4" fill="none" stroke-dasharray="10 6"/></g>`);
   x+=q.zw+60});
  if(M.witness)o.push(`<text x="${cx+192}" y="104" font-size="12" font-weight="600" fill="${C.wit}">${esc(M.witness.link)}</text>`);
  if(M.mode==='Stretched'&&Z.length===2){const xi=Z[0].zw+(W-(Z[0].zw+Z[1].zw+60))/2,yi=top+zhMax/2;o.push(`<g data-k="vsan"><path d="M${xi+4} ${yi} H${xi+56}" stroke="#7c3aed" stroke-width="5"/><path d="M${xi+14} ${yi-8} L${xi+2} ${yi} L${xi+14} ${yi+8}Z M${xi+46} ${yi-8} L${xi+58} ${yi} L${xi+46} ${yi+8}Z" fill="#7c3aed"/><text x="${xi+30}" y="${yi-14}" text-anchor="middle" font-size="11" font-weight="600" fill="#7c3aed">inter-site</text></g>`)}
  // datastore banner
  const v=arr(M.views).find(q=>q.k===st.p)||arr(M.views)[0],hasWi=v.use&&v.wt!=null;
- const usable=hasWi?v.wt:Math.max(0,(M.raw-M.reserve)*v.f),by=maxY+30,bw=W-40,wide=bw>=1300,c2=wide?bw*0.48:70,c3=wide?bw*0.72:380,dy=wide?0:190,bh=wide?190:360;
+ const usable=hasWi?v.wt:Math.max(0,(M.raw-M.reserve)*v.f),by=maxY+30,bw=W-40,wide=bw>=1300,c2=wide?bw*0.48:70,c3=wide?bw*0.72:380,dy=wide?0:220,bh=wide?240:400;
  let b=`<g data-k="cap"><rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#4a90d0"/><text x="70" y="${by+44}" font-size="24" font-weight="600" fill="#fff">vSAN datastore${M.ds?' · '+esc(M.ds):''}</text><text x="70" y="${by+74}" font-size="16" fill="#fff">Type: ${esc(M.arch)} · ${esc(M.mode.toLowerCase())} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">Raw: ${fmt(M.raw)} · reserve ${fmt(M.reserve)} (estimate)</text>`;
  if(v.f||hasWi){b+=`<text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#fff">Usable, ${esc(v.l)}${v.use?' (in use, '+v.vms+' VMs)':''}: ${fmt(usable)}${hasWi?'':' (estimate)'}</text>`;
-  if(hasWi&&v.wf!=null){const r=usable?Math.min(1,(usable-v.wf)/usable):0;b+=`<rect x="70" y="${by+140}" width="420" height="14" rx="4" fill="#ffffff55"/><rect x="70" y="${by+140}" width="${420*r}" height="14" rx="4" fill="#fff"/><text x="500" y="${by+152}" font-size="12.5" fill="#fff">vCenter what-if · free ${fmt(v.wf)}</text>`}}
+  if(hasWi&&v.wf!=null)b+=`<text x="70" y="${by+146}" font-size="13" fill="#fff">vCenter what-if for this policy: ${fmt(v.wf)} free</text>`}
  else b+=`<text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#ffe0e8">${esc(v.l)}: ${esc(v.why)}</text>`;
- if(M.total){const r=Math.min(1,(M.total-M.free)/M.total);b+=`<text x="70" y="${by+178}" font-size="13" fill="#fff">vCenter: ${fmt(M.total)} total · ${fmt(M.total-M.free)} used (${Math.round(r*100)} %) · ${fmt(M.free)} free${M.ratio?' · efficiency '+esc(M.ratio)+'×':''}</text>`}
+ if(M.total){const used=M.total-M.free,r=Math.min(1,used/M.total),bx=70,bwid=Math.min(560,(wide?bw*0.45:bw)-70),yb=by+(hasWi&&v.wf!=null?176:156);
+  b+=`<text x="${bx}" y="${yb-6}" font-size="13" font-weight="700" fill="#fff">Usage (vCenter) · total ${fmt(M.total)}${M.ratio?' · efficiency '+esc(M.ratio)+'×':''}</text>`;
+  b+=`<rect x="${bx}" y="${yb}" width="${bwid}" height="24" rx="5" fill="#ffffff40" stroke="#fff"/><rect x="${bx}" y="${yb}" width="${bwid*r}" height="24" rx="5" fill="${M.errAt&&used>=M.errAt?'#ff5c8a':M.warnAt&&used>=M.warnAt?'#ffd166':'#fff'}"/>`;
+  b+=`<text x="${bx+6}" y="${yb+16.5}" font-size="12.5" font-weight="700" fill="#0a2540">used ${fmt(used)} (${Math.round(r*100)} %)</text><text x="${bx+bwid-6}" y="${yb+16.5}" text-anchor="end" font-size="12.5" font-weight="700" fill="#0a2540">free ${fmt(M.free)}</text>`;
+  [[M.warnAt,'#ffd166','warning'],[M.errAt,'#ff5c8a','error']].forEach(([t,c,l],i)=>{if(!t||t>M.total)return;const tx=bx+bwid*t/M.total;b+=`<g><title>vSAN ${l} threshold${M.customThr?' (custom)':''}: ${fmt(t)}</title><path d="M${tx} ${yb-6} V${yb+1} M${tx} ${yb+23} V${yb+30}" stroke="${c}" stroke-width="3"/>${(()=>{const lt=l+' '+fmt(t),lw=lt.length*6.6+12,lx=i?tx-2:tx-lw+2;return `<rect x="${lx}" y="${yb+30}" width="${lw}" height="17" rx="8" fill="${c}"/><text x="${lx+lw/2}" y="${yb+42.5}" text-anchor="middle" font-size="11" font-weight="700" fill="#0a2540">${lt}</text>`})()}</g>`})}
  b+=`<text x="${c2}" y="${by+dy+44}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Features</text>${arr(M.feat).map((p,i)=>`<text x="${c2}" y="${by+dy+70+i*20}" font-size="14" fill="#fff" opacity="${p[1]?1:.55}">${p[1]?'✔':'✖'} ${esc(p[0])}</text>`).join('')}`;
  const pol=arr(M.views).filter(q=>q.use);b+=`<text x="${c3}" y="${by+dy+44}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Policies in use</text>${pol.length?pol.slice(0,6).map((q,i)=>`<text class="fit" data-w="${bw-c3-30}" x="${c3}" y="${by+dy+70+i*20}" font-size="14" fill="#fff">${esc(q.l)} · ${esc(q.prot)} · ${q.vms} VMs</text>`).join(''):`<text x="${c3}" y="${by+dy+70}" font-size="14" fill="#fff" opacity=".7">not collected</text>`}</g>`;
  o.push(b);
@@ -609,7 +629,7 @@ function controls(){const b=(k,v,l)=>`<button data-${k}="${esc(v)}" aria-pressed
   (zs.length>1?`<span class="seg"><b>${M.mode==='Stretched'?'Site':'Fault domain'}</b>${b('s','all','All')}${zs.map(z=>b('s',z.n,z.n)).join('')}</span>`:'')+
   `<span class="seg"><b>Capacity view</b>${arr(M.views).map(q=>b('p',q.k,q.l+(q.use?' (in use)':''))).join('')}</span><span class="seg"><b>Unit</b>${b('u','TB','TB')}${b('u','TiB','TiB')}</span><span class="seg"><b>Traffic</b>${b('t','vsan','vSAN')}${M.witness?b('t','wit','Witness'):''}${b('t','mgmt','Other')}</span>`}
 document.getElementById('ttl').textContent='vSAN LLD - '+M.id;
-document.getElementById('sub').textContent=`vSAN ${M.arch} · ${M.mode} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}${M.dc?' · datacenter '+M.dc:''} · vCenter ${M.vc} ${M.vcv||''} · ESXi ${M.esxi}`;
+document.getElementById('sub').textContent=`vSAN ${M.arch} · ${M.mode} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}${M.dc?' · datacenter '+M.dc:''} · vCenter ${M.vc} ${M.vcv||''} · ESXi ${M.esxi}${M.health?' · vSAN health '+M.health:''}`;
 document.getElementById('tabs').innerHTML=arr(NAV).map(n=>`<a href="${esc(n.f)}.html"${n.id===M.id?' aria-current="page"':''}>${esc(n.id)}<small>${esc(n.a)} · ${esc(n.m)} · ${n.h} hosts · ${esc(n.v)}</small></a>`).join('');
 document.getElementById('finds').innerHTML=arr(M.finds).map(f=>`<div class="f ${f.l}"><b>${esc(f.t)}</b>${esc(f.x)}</div>`).join('')||'<p>No check.</p>';
 document.getElementById('tb').innerHTML=arr(M.hosts).map(h=>`<tr><td>${esc(h.name)}</td><td>${esc(h.zone)}${h.fd&&h.fd!==h.zone?' / '+esc(h.fd):''}</td><td>${esc(h.vendor.n)}</td><td>${esc(h.model)}</td><td>${esc(h.serial)}</td><td>${esc(h.esxi)} ${esc(h.build)}</td><td>${arr(h.dg).length?arr(h.dg).map(g=>esc(g.n)+': cache '+g.cache+' TB + '+arr(g.cap).length+' × '+(arr(g.cap)[0]||0)+' TB').join('<br>'):esc(h.diskText)}${h.diskModels?'<br><small>'+esc(h.diskModels)+'</small>':''}</td><td>${h.raw} TB</td><td>${esc(h.vsan)}</td></tr>`).join('');
@@ -778,18 +798,18 @@ foreach ($m in $models) {
                 $ys = $sy + 92; $names = @($s.sw)
                 if (-not $names.Count) {
                     $lbl = if ($m.mode -eq '2-node' -and $s.k -eq 'vsan') { 'direct connect? no switch seen' } else { 'switch not seen (no CDP / LLDP)' }
-                    & $addCell (ConvertTo-XmlText $lbl) "rounded=1;dashed=1;html=1;fillColor=none;strokeColor=$col;fontSize=11;fontColor=#33506e;" ($sx - 8) $ys 206 30
+                    & $addCell (ConvertTo-XmlText $lbl) "rounded=1;dashed=1;html=1;fillColor=none;strokeColor=$col;fontSize=11;fontColor=#33506e;" ($sx - 8) $ys 206 24
                 } else {
-                    $kk = [math]::Min(2, $names.Count); $swW = (206 - 10 * ($kk - 1)) / $kk
+                    $kk = [math]::Min(3, $names.Count)
                     for ($k = 0; $k -lt $kk; $k++) {
-                        $nm = $names[$k] + $(if ($k -eq $kk - 1 -and $names.Count -gt $kk) { " +$($names.Count - $kk)" } else { "" })
-                        & $addCell "" "rounded=1;arcSize=6;fillColor=#d2561f;strokeColor=#8a3412;" ($sx - 8 + $k * ($swW + 10)) $ys $swW 30
-                        & $addCell "" "fillColor=#3a3f47;strokeColor=none;" ($sx + 2 + $k * ($swW + 10)) ($ys + 8) ($swW - 20) 14
-                        & $txt "<b>$(ConvertTo-XmlText $nm)</b><br><font color='#4b6178' style='font-size:10px'>CDP / LLDP</font>" ($sx - 8 + $k * ($swW + 10)) ($ys + 34) $swW 30 "fontSize=11.5;"
+                        $nm = if ($names[$k] -match '^\d+\.\d+\.\d+\.\d+$') { $names[$k] } else { ($names[$k] -split '\.')[0] }
+                        & $addCell "<b>$(ConvertTo-XmlText $nm)</b>" "rounded=1;arcSize=15;html=1;align=left;spacingLeft=8;fillColor=#d2561f;strokeColor=#8a3412;fontColor=#ffffff;fontSize=12;" ($sx - 8) ($ys + $k * 30) 206 24 "$($names[$k]) (CDP / LLDP)"
                     }
+                    if ($names.Count -gt $kk) { & $txt "+ $($names.Count - $kk) more" ($sx - 8) ($ys + $kk * 30) 206 16 "fontSize=11;fontColor=#33506e;" }
                 }
             }
-            $maxY = [math]::Max($maxY, $sy + 92 + $(if (@($z.slots).Count) { 70 } else { 0 }))
+            $swRows = (@($z.slots | ForEach-Object { [math]::Min(3, @($_.sw).Count) + $(if (@($_.sw).Count -gt 3) { 1 } else { 0 }) }) + 1 | Measure-Object -Maximum).Maximum
+            $maxY = [math]::Max($maxY, $sy + 92 + $(if (@($z.slots).Count) { $swRows * 30 } else { 0 }))
             if ($m.witness) {
                 $tcx = $x0 + $q.zw / 2
                 $fx = if ($tcx -lt $cxw) { $cxw - 120 } elseif ($tcx -gt $cxw) { $cxw + 120 } else { $cxw }
@@ -800,20 +820,37 @@ foreach ($m in $models) {
         # Datastore banner
         $view = $m.views[0]
         $hasWi = $view.use -and $null -ne $view.wt
-        $usable = if ($hasWi) { $view.wt } else { [math]::Max(0, ($m.raw - $m.reserve) * $view.f) }
+        $usable = if ($hasWi) { $view.wt } else { [math]::Max(0.0, ($m.raw - $m.reserve) * $view.f) }
         $by = $maxY + 30; $bw = $diagW - 40
         $left = "<font style='font-size:24px'><b>vSAN datastore$(if ($m.ds) { ' · ' + (ConvertTo-XmlText $m.ds) })</b></font><br>Type: $($m.arch) · $($m.mode.ToLower()) · $(@($m.hosts).Count) hosts$(if ($m.witness) { ' + witness' })<br>Raw: $(& $tb $m.raw) · reserve $(& $tb $m.reserve) (estimate)<br>"
         $left += if ($view.f -or $hasWi) { "<b>Usable, $(ConvertTo-XmlText $view.l)$(if ($view.use) { " (in use, $($view.vms) VMs)" }): $(& $tb $usable)$(if (-not $hasWi) { ' (estimate)' })</b>" } else { "<b>$(ConvertTo-XmlText $view.l): $(ConvertTo-XmlText $view.why)</b>" }
-        if ($m.total) { $left += "<br><font style='font-size:12px'>vCenter: $(& $tb $m.total) total · $(& $tb ($m.total - $m.free)) used · $(& $tb $m.free) free$(if ($m.ratio) { " · efficiency $($m.ratio)×" })</font>" }
+        if ($hasWi -and $null -ne $view.wf) { $left += "<br><font style='font-size:12px'>vCenter what-if for this policy: $(& $tb $view.wf) free</font>" }
         $featHtml = "<b><u>Features</u></b><br>" + ((@($m.feat) | ForEach-Object { if ($_[1]) { "✔ $(ConvertTo-XmlText $_[0])" } else { "<font color='#c9def2'>✖ $(ConvertTo-XmlText $_[0])</font>" } }) -join '<br>')
         $pols = @($m.views | Where-Object { $_.use })
         $polHtml = "<b><u>Policies in use</u></b><br>" + $(if ($pols.Count) { (@($pols | Select-Object -First 6 | ForEach-Object { "$(ConvertTo-XmlText $_.l) · $(ConvertTo-XmlText $_.prot) · $($_.vms) VMs" }) -join '<br>') } else { "not collected" })
         $wide = $bw -ge 1300
-        $bh = if ($wide) { 190 } else { 360 }
+        $bh = if ($wide) { 240 } else { 400 }
         & $addCell "" "rounded=1;arcSize=20;fillColor=#4a90d0;strokeColor=none;" 20 $by $bw $bh
         & $txt $left 70 ($by + 20) $(if ($wide) { $bw * 0.45 - 60 } else { $bw - 100 }) 160 "fontColor=#ffffff;fontSize=15;"
-        & $txt $featHtml $(if ($wide) { $bw * 0.48 } else { 70 }) ($by + $(if ($wide) { 24 } else { 194 })) 300 150 "fontColor=#ffffff;fontSize=13;"
-        & $txt $polHtml $(if ($wide) { $bw * 0.72 } else { 380 }) ($by + $(if ($wide) { 24 } else { 194 })) $(if ($wide) { $bw * 0.28 - 40 } else { $bw - 380 }) 150 "fontColor=#ffffff;fontSize=13;"
+        if ($m.total) {
+            $usedTb = $m.total - $m.free; $ratioU = [math]::Min(1.0, $usedTb / $m.total)
+            $bx = 70; $bwid = [math]::Min(560, $(if ($wide) { $bw * 0.45 } else { $bw }) - 70); $yb = $by + $(if ($hasWi -and $null -ne $view.wf) { 176 } else { 156 })
+            $fill = if ($m.errAt -and $usedTb -ge $m.errAt) { '#ff5c8a' } elseif ($m.warnAt -and $usedTb -ge $m.warnAt) { '#ffd166' } else { '#ffffff' }
+            & $txt "<b>Usage (vCenter) · total $(& $tb $m.total)$(if ($m.ratio) { " · efficiency $($m.ratio)×" })</b>" $bx ($yb - 20) $bwid 16 "fontColor=#ffffff;fontSize=13;"
+            & $addCell "" "rounded=1;arcSize=20;fillColor=#ffffff;opacity=25;strokeColor=#ffffff;" $bx $yb $bwid 24
+            & $addCell "" "rounded=1;arcSize=20;fillColor=$fill;strokeColor=none;" $bx $yb ([math]::Max(4, $bwid * $ratioU)) 24
+            & $txt "<b>used $(& $tb $usedTb) ($([math]::Round($ratioU * 100)) %)</b>" ($bx + 6) ($yb + 4) ($bwid / 2) 16 "fontSize=12;"
+            & $txt "<b>free $(& $tb $m.free)</b>" ($bx + $bwid / 2) ($yb + 4) ($bwid / 2 - 6) 16 "fontSize=12;align=right;"
+            foreach ($tick in @(@($m.warnAt, '#ffd166', 'warning'), @($m.errAt, '#ff5c8a', 'error'))) {
+                if (-not $tick[0] -or $tick[0] -gt $m.total) { continue }
+                $tx2 = $bx + $bwid * $tick[0] / $m.total
+                & $addEdge $tx2 ($yb - 6) $tx2 ($yb + 1) "endArrow=none;strokeWidth=3;strokeColor=$($tick[1]);"
+                & $addEdge $tx2 ($yb + 23) $tx2 ($yb + 30) "endArrow=none;strokeWidth=3;strokeColor=$($tick[1]);"
+                & $txt "<b>$($tick[2]) $(& $tb $tick[0])</b>" ($tx2 - 60) ($yb + 30) 120 14 "fontSize=11;align=center;fontColor=#0a2540;labelBackgroundColor=$($tick[1]);"
+            }
+        }
+        & $txt $featHtml $(if ($wide) { $bw * 0.48 } else { 70 }) ($by + $(if ($wide) { 24 } else { 224 })) 300 150 "fontColor=#ffffff;fontSize=13;"
+        & $txt $polHtml $(if ($wide) { $bw * 0.72 } else { 380 }) ($by + $(if ($wide) { 24 } else { 224 })) $(if ($wide) { $bw * 0.28 - 40 } else { $bw - 380 }) 150 "fontColor=#ffffff;fontSize=13;"
         & $txt "<b>Made by valentin@vcollin.com · © $year Valentin Collin</b>" ($diagW - 420) ($by + $bh + 12) 404 18 "align=right;fontSize=12.5;fontColor=#6f8aa6;"
 
         $xml = "<mxfile host=`"New-VsanLldDiagram`" version=`"$ScriptVersion`"><diagram id=`"vsan`" name=`"$(ConvertTo-XmlText $m.id)`"><mxGraphModel dx=`"$diagW`" dy=`"$($by + $bh + 40)`" grid=`"0`" gridSize=`"10`" guides=`"1`" tooltips=`"1`" connect=`"0`" arrows=`"0`" fold=`"1`" page=`"0`" pageScale=`"1`" math=`"0`" shadow=`"0`"><root><mxCell id=`"0`"/><mxCell id=`"1`" parent=`"0`"/>$($cells.ToString())</root></mxGraphModel></diagram></mxfile>"
