@@ -45,7 +45,7 @@
 
 .PARAMETER Credential
     vCenter account (read-only is enough). When not given and no session is open, the script
-    asks for it in the console (Get-Credential).
+    asks for it in the console (Read-Host, never a login window).
 
 .PARAMETER ClusterName
     Limit the scope to these clusters (wildcards accepted).
@@ -92,8 +92,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.1
+    Version : 1.0.2
     Changelog:
+      1.0.2 (2026-12-17) - The vCenter account is asked with Read-Host in the console: the Windows
+                           login dialog of Get-Credential could open hidden behind other windows.
       1.0.1 (2026-12-17) - -Credential, or the vCenter account is asked in the console (no login
                            window with Connect-VIServer on PowerShell 7). -SkipCertificateCheck.
       1.0.0 (2026-12-17) - First version: vSAN cluster configuration, witness, hosts, disks
@@ -199,7 +201,13 @@ function Get-PolicyProtection {
 # (Connect-VIServer shows no login window on PowerShell 7)
 function Connect-VCenter {
     param([string]$Name)
-    if (-not $Credential) { $script:Credential = Get-Credential -Message "vCenter account for $Name (e.g. administrator@vsphere.local)" }
+    if (-not $Credential) {
+        # Console prompt, never the Windows login dialog (it can open behind the other windows)
+        $user = Read-Host "vCenter account for $Name (e.g. administrator@vsphere.local)"
+        if (-not $user) { throw "no account given" }
+        $pass = Read-Host "Password for $user" -AsSecureString
+        $script:Credential = New-Object System.Management.Automation.PSCredential($user, $pass)
+    }
     if (-not $Credential) { throw "no credential given" }
     return Connect-VIServer -Server $Name -Credential $Credential -ErrorAction Stop
 }
