@@ -75,8 +75,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.0.1
     Changelog:
+      1.0.1 (2026-12-17) - Fix: "No cluster to draw" on Windows PowerShell 5.1 when the reports hold
+                           one vSAN cluster (one CSV row has no Count in 5.1).
       1.0.0 (2026-12-17) - First version: one view per cluster (HTML + draw.io), sites / fault
                            domains side by side with the witness above, vendor branded hosts,
                            standard node grouping, ESA storage pool / OSA disk groups, host
@@ -109,7 +111,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.0.0"
+$ScriptVersion = "1.0.1"
 
 #region --- Helper Functions ---
 
@@ -255,12 +257,12 @@ if (-not (Test-Path "$prefix-VsanClusters.csv")) {
     Write-Log "No $prefix-VsanClusters.csv. Run Get-VsanClusterMap.ps1 first." "ERROR"
     exit 1
 }
-$inClusters = Import-DelimitedFile "$prefix-VsanClusters.csv"
-$inHosts    = Import-DelimitedFile "$prefix-VsanHosts.csv"
-$inDisks    = Import-DelimitedFile "$prefix-VsanDisks.csv"
-$inNet      = Import-DelimitedFile "$prefix-VsanNetwork.csv"
-$inPolicies = Import-DelimitedFile "$prefix-VsanPolicies.csv"
-if ($ClusterName) { $inClusters = @($inClusters | Where-Object { $n = $_.Cluster; @($ClusterName | Where-Object { $n -like $_ }).Count }) }
+$inClusters = @(Import-DelimitedFile "$prefix-VsanClusters.csv")
+$inHosts    = @(Import-DelimitedFile "$prefix-VsanHosts.csv")
+$inDisks    = @(Import-DelimitedFile "$prefix-VsanDisks.csv")
+$inNet      = @(Import-DelimitedFile "$prefix-VsanNetwork.csv")
+$inPolicies = @(Import-DelimitedFile "$prefix-VsanPolicies.csv")
+if ($ClusterName) { $inClusters = @($inClusters | Where-Object { $n = $_.Cluster; @($ClusterName | Where-Object { $n -like $_ }).Count -gt 0 }) }
 if (-not $inClusters.Count) {
     Write-Log "No cluster to draw." "WARN"
     exit 0

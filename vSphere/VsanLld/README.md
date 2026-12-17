@@ -125,7 +125,7 @@ Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 Draws the vSAN LLD of each cluster from the CSV files, offline: one interactive HTML page and one draw.io file per cluster.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog-new-vsanllddiagramps1))
+- **Version:** 1.0.1 (see [Changelog](#changelog-new-vsanllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no connection.
 
 ## What it draws
@@ -171,4 +171,5 @@ The draw.io file holds the default view (standard nodes, every site, first capac
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.1 | 2026-12-17 | Fix: "No cluster to draw" on Windows PowerShell 5.1 when the reports hold one vSAN cluster |
 | 1.0.0 | 2026-12-17 | First version: one view per cluster (HTML + draw.io), sites / fault domains side by side with the witness above, vendor branded hosts, standard node grouping, ESA storage pool / OSA disk groups, host network on one row, datastore banner with capacity views per RAID and policies in use, TB / TiB, filters, checks |
