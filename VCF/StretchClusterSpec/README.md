@@ -5,12 +5,12 @@ Interactive generator of the JSON spec used to **stretch a vSAN cluster** across
 The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file to send to the SDDC Manager API.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.1 (see [Changelog](#changelog))
+- **Version:** 1.2.0 (see [Changelog](#changelog))
 - **Status:** first version. The JSON was checked against the VCF 9.0 API reference, but it has not yet been sent to a real SDDC Manager: see [Assumptions to check](#assumptions-to-check).
 
 ## What it does
 
-- Asks the questions in 7 steps and **validates every answer**: IPv4, CIDR (network address, /8 to /30), FQDN, VLAN ID (0-4094), host ID (UUID), uniqueness of host IDs / FQDNs / vmnics, gateway and IP ranges inside the subnet, ranges not overlapping and not containing the gateway.
+- Asks the questions in 7 steps and **validates every answer**: IPv4, CIDR (network address, /8 to /30), FQDN, VLAN ID (0-4094), host ID (UUID), uniqueness of host IDs / FQDNs / vmnics, TEP ranges not overlapping and not containing the gateway. The script does **not** check that the gateway, the TEP ranges and the witness IP are inside their subnet: check this yourself before sending the JSON.
 - Warns when AZ1 and AZ2 do not have the same number of hosts, or when the TEP pool is too small (`hosts x active uplinks`).
 - Shows a summary and the JSON, then writes the file (UTF-8 without BOM).
 - **Does not connect** to SDDC Manager, vCenter or NSX: every value is typed by hand. Nothing is changed on the platform.
@@ -137,6 +137,7 @@ To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-17 | Removed `Test-IpInCidr` and the "IP inside the subnet" checks on the TEP gateway, TEP IP ranges and witness IP (the function was not found on some customer workstations). These IPs are still checked as IPv4 |
 | 1.1.1 | 2026-12-15 | Documentation: author, version and changelog added. No code change |
 | 1.1.0 | 2026-12-14 | Asks the number of vDS and uplinks per vDS; NSX uplink subsets and single-uplink teaming handled |
 | 1.0.0 | 2026-12-14 | First version: interactive `clusterStretchSpec` JSON generator (management / workload domain, with or without NSX overlay) |
