@@ -13,6 +13,9 @@
       - VCF 9.x   : SDDC Manager 9.x, vCenter 9.x / ESXi 9.x
 
     Steps:
+      0. VCF 9.1+ single sign-on (optional, -VcfApiToken): the VCF SSO API token is exchanged
+         once at VCF Identity Broker for a bearer token, used for SDDC Manager and for every
+         vCenter of the instance: no separate login per component (see VCF SSO below)
       1. SDDC Manager API: POST /v1/tokens (token), GET /v1/domains and GET /v1/vcenters
          -> workload domain name, type (MANAGEMENT / VI) and vCenter FQDN
       2. For each domain in scope (-DomainName, wildcards accepted):
@@ -29,6 +32,23 @@
          site, aggregated links, VMkernel networks) and one overview per domain
       4. <OutputFolder>\index.html: overviews, domains, vCenters, clusters, number of warnings
          from the checks of each cluster, links to the LLD files. Opens offline in any browser.
+
+    VCF SSO (VCF 9.1+, VMware Identity Broker):
+      - In the VCF console (VCF Operations > Fleet Management > Identity & Access, or the
+        API Access page of a VCF component), create an API client with a role that can read
+        the inventory, then "Generate API Token". The token lives 30 to 180 days.
+      - Pass it with -VcfApiToken (SecureString) and give the Identity Broker FQDN with
+        -IdentityBroker. The script exchanges it for a bearer token:
+          POST https://<IdentityBroker>/acs/t/<tenant>/token
+               grant_type=urn:custom:vcf:params:oauth:grant-type:api-token, api_token=<token>
+        and uses it for SDDC Manager (Authorization: Bearer). vCenter logins use the PowerCLI
+        9.1 VCF SSO support: New-VcfOAuthSecurityContext + Connect-VIServer
+        -VcfOAuthSecurityContext (or Connect-VIServer -VcfApiToken without -IdentityBroker,
+        PowerCLI then finds the VCF SSO instance of the vCenter).
+      - A component that refuses the token (e.g. a workload domain with its own SSO, or a
+        VCF 5.2 / 9.0 instance) falls back to the credential (-SddcCredential /
+        -VCenterCredential, or prompted for unless -NoPrompt).
+      Needs VCF.PowerCLI 9.1+ (module VMware.Vcf.Sso) for the vCenter part.
 
     Read-only: nothing is changed in SDDC Manager, vCenter, the hosts or the switches.
     Get-VdsNetworkMap.ps1, New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 must be in
@@ -48,6 +68,20 @@
 .PARAMETER VCenterCredential
     vCenter account used for every vCenter (read-only role is enough). Default: the
     SDDC Manager credential, or prompted for in vCenter only mode.
+
+.PARAMETER VcfApiToken
+    VCF 9.1+ single sign-on: VCF SSO API token (refresh token of an API client), as a
+    SecureString (Read-Host -AsSecureString, or ConvertTo-SecureString from a vault). Used
+    for SDDC Manager and every vCenter; credentials are then only asked for a component that
+    refuses it.
+
+.PARAMETER IdentityBroker
+    FQDN of the VCF Identity Broker (VCF SSO) instance: the embedded one in the management
+    vCenter, or the appliance. Required with -VcfApiToken and -SddcManager (token exchange
+    for the SDDC Manager API). Optional in vCenter only mode.
+
+.PARAMETER IdentityBrokerTenant
+    Identity Broker tenant in the token URL /acs/t/<tenant>/token. Default: CUSTOMER.
 
 .PARAMETER DomainName
     Workload domains to process (wildcards accepted). Default: every domain.
@@ -102,14 +136,29 @@
     vCenter only mode: no SDDC Manager, same index and LLD output.
 
 .EXAMPLE
+    $token = Read-Host "VCF SSO API token" -AsSecureString
+    .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
+
+    VCF 9.1 single sign-on: one API token for SDDC Manager and every vCenter, no other login.
+
+.EXAMPLE
+    .\Get-VcfNetworkMap.ps1 -VCenterServer vc-mgmt-a.example.local, vc-wld01-a.example.local -VcfApiToken $token
+
+    vCenter only mode with VCF SSO: PowerCLI finds the VCF SSO instance of each vCenter.
+
+.EXAMPLE
     .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -NoPrompt -NoDiagram -OutputFolder D:\Reports\VCF
 
     Scheduled collection: CSV only, no interactive prompt.
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.1
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-17) - VCF 9.1 single sign-on: -VcfApiToken, -IdentityBroker and
+                           -IdentityBrokerTenant. One VCF SSO API token (VMware Identity Broker)
+                           for SDDC Manager and every vCenter; fallback to the credentials for a
+                           component that refuses it.
       1.1.1 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright in the index footer.
       1.1.0 (2026-12-16) - Network overview: global view and one view per workload domain
                            (New-VcfNetworkOverview.ps1), domains.csv, links in index.html.
@@ -118,6 +167,7 @@
                            vCenter, LLD per cluster with New-VdsLldDiagram.ps1, index page.
 
     Requires PowerCLI (VCF.PowerCLI or VMware.PowerCLI), Windows PowerShell 5.1 or PowerShell 7+.
+    VCF SSO (-VcfApiToken) needs VCF.PowerCLI 9.1+ and VCF 9.1+.
     Requires Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.1+ and
     New-VcfNetworkOverview.ps1 1.0.0+ in the same folder.
 #>
@@ -135,6 +185,15 @@ param(
 
     [Parameter(Mandatory = $false)]
     [System.Management.Automation.PSCredential]$VCenterCredential,
+
+    [Parameter(Mandatory = $false)]
+    [System.Security.SecureString]$VcfApiToken,
+
+    [Parameter(Mandatory = $false)]
+    [string]$IdentityBroker,
+
+    [Parameter(Mandatory = $false)]
+    [string]$IdentityBrokerTenant = "CUSTOMER",
 
     [Parameter(Mandatory = $false, ParameterSetName = 'Sddc')]
     [string[]]$DomainName,
@@ -169,7 +228,7 @@ param(
     [switch]$SkipCertificateCheck
 )
 
-$ScriptVersion = "1.1.1"
+$ScriptVersion = "1.2.0"
 
 #region --- Helper Functions ---
 
@@ -205,6 +264,36 @@ function Invoke-SddcApi {
     if ($null -ne $Body) { $params.Body = ($Body | ConvertTo-Json -Depth 5) }
     if ($SkipCertificateCheck -and $PSVersionTable.PSVersion.Major -ge 6) { $params.SkipCertificateCheck = $true }
     return Invoke-RestMethod @params
+}
+
+# VCF SSO: API token -> bearer token at VCF Identity Broker (VCF 9.1+)
+function Get-VcfSsoBearer {
+    $params = @{
+        Method      = "POST"
+        Uri         = "https://$IdentityBroker/acs/t/$IdentityBrokerTenant/token"
+        ContentType = "application/x-www-form-urlencoded"
+        Body        = "grant_type=$([uri]::EscapeDataString('urn:custom:vcf:params:oauth:grant-type:api-token'))&api_token=$([uri]::EscapeDataString($apiTokenText))"
+        ErrorAction = "Stop"
+    }
+    if ($SkipCertificateCheck -and $PSVersionTable.PSVersion.Major -ge 6) { $params.SkipCertificateCheck = $true }
+    $resp = Invoke-RestMethod @params
+    if (-not $resp.access_token) { throw "no access_token in the Identity Broker answer" }
+    return $resp.access_token
+}
+
+# VCF SSO login to a vCenter (PowerCLI 9.1+). Returns the connection, or $null when refused.
+function Connect-VCenterSso {
+    param([string]$Server)
+    try {
+        if ($IdentityBroker -and (Get-Command New-VcfOAuthSecurityContext -ErrorAction SilentlyContinue)) {
+            $ctx = New-VcfOAuthSecurityContext -IdentityBrokerHostname $IdentityBroker -ApiToken $apiTokenText -ErrorAction Stop
+            return Connect-VIServer -Server $Server -VcfOAuthSecurityContext $ctx -ErrorAction Stop
+        }
+        return Connect-VIServer -Server $Server -VcfApiToken $apiTokenText -ErrorAction Stop
+    } catch {
+        Write-Log "$($Server): VCF SSO login refused: $($_.Exception.Message)" "WARN"
+        return $null
+    }
 }
 
 #endregion
@@ -243,7 +332,32 @@ public class TrustAllCertsPolicy : ICertificatePolicy {
 }
 
 $sddcMode = ($PSCmdlet.ParameterSetName -eq 'Sddc')
-if ($sddcMode -and -not $SddcCredential) {
+$useSso = $null -ne $VcfApiToken
+$apiTokenText = $null
+$ssoBearer = $null
+if ($useSso) {
+    $apiTokenText = [System.Net.NetworkCredential]::new('', $VcfApiToken).Password
+    if ($sddcMode -and -not $IdentityBroker) {
+        Write-Log "-IdentityBroker is required with -VcfApiToken and -SddcManager (FQDN of the VCF Identity Broker)." "ERROR"
+        exit 1
+    }
+    $connectCmd = Get-Command Connect-VIServer
+    if (-not $connectCmd.Parameters.ContainsKey('VcfApiToken') -and -not $connectCmd.Parameters.ContainsKey('VcfOAuthSecurityContext')) {
+        Write-Log "This PowerCLI has no VCF SSO support: install VCF.PowerCLI 9.1 or later." "ERROR"
+        exit 1
+    }
+    if ($IdentityBroker) {
+        try {
+            $ssoBearer = Get-VcfSsoBearer
+            Write-Log "VCF SSO: API token accepted by $IdentityBroker" "SUCCESS"
+        } catch {
+            Write-Log "VCF SSO: token exchange at $IdentityBroker failed: $($_.Exception.Message)" "ERROR"
+            exit 1
+        }
+    }
+}
+# With VCF SSO, credentials are only asked when a component refuses the token
+if ($sddcMode -and -not $SddcCredential -and -not $useSso) {
     if ($NoPrompt) {
         Write-Log "-SddcCredential is required with -NoPrompt." "ERROR"
         exit 1
@@ -251,7 +365,7 @@ if ($sddcMode -and -not $SddcCredential) {
     $SddcCredential = Get-Credential -Message "SDDC Manager account ($SddcManager)"
     if (-not $SddcCredential) { exit 1 }
 }
-if (-not $VCenterCredential) {
+if (-not $VCenterCredential -and -not $useSso) {
     if ($sddcMode) { $VCenterCredential = $SddcCredential }
     elseif ($NoPrompt) {
         Write-Log "-VCenterCredential is required with -NoPrompt." "ERROR"
@@ -277,14 +391,32 @@ if (-not $sddcMode) {
     }
 } else {
 Write-Log "Connecting to SDDC Manager: $SddcManager"
-try {
-    $tokenResp = Invoke-SddcApi -Method POST -Path "/v1/tokens" -Body @{
-        username = $SddcCredential.UserName
-        password = $SddcCredential.GetNetworkCredential().Password
+$token = $null
+if ($ssoBearer) {
+    # VCF SSO bearer token, accepted by the SDDC Manager API of VCF 9.1+
+    try {
+        $domains = @((Invoke-SddcApi -Path "/v1/domains" -Token $ssoBearer).elements)
+        $token = $ssoBearer
+        Write-Log "SDDC Manager: VCF SSO token accepted" "SUCCESS"
+    } catch {
+        Write-Log "SDDC Manager refused the VCF SSO token ($($_.Exception.Message)): falling back to a credential." "WARN"
+        if (-not $SddcCredential) {
+            if ($NoPrompt) { Write-Log "-SddcCredential is required with -NoPrompt when the token is refused." "ERROR"; exit 1 }
+            $SddcCredential = Get-Credential -Message "SDDC Manager account ($SddcManager)"
+            if (-not $SddcCredential) { exit 1 }
+        }
     }
-    $token = $tokenResp.accessToken
-    if (-not $token) { throw "no access token in the answer" }
-    $domains  = @((Invoke-SddcApi -Path "/v1/domains"  -Token $token).elements)
+}
+try {
+    if (-not $token) {
+        $tokenResp = Invoke-SddcApi -Method POST -Path "/v1/tokens" -Body @{
+            username = $SddcCredential.UserName
+            password = $SddcCredential.GetNetworkCredential().Password
+        }
+        $token = $tokenResp.accessToken
+        if (-not $token) { throw "no access token in the answer" }
+        $domains  = @((Invoke-SddcApi -Path "/v1/domains"  -Token $token).elements)
+    }
     $vcenters = @((Invoke-SddcApi -Path "/v1/vcenters" -Token $token).elements)
 } catch {
     Write-Log "SDDC Manager API error: $_" "ERROR"
@@ -323,15 +455,22 @@ foreach ($t in $targets) {
 
     # Connect (a second credential is asked once if the first one fails)
     $server = $null
-    $cred = $VCenterCredential
+    if ($useSso) {
+        $server = Connect-VCenterSso -Server $t.VCenter
+        if ($server) { Write-Log "$($t.VCenter): connected with VCF SSO" "SUCCESS" }
+    }
+    $cred = if ($VCenterCredential) { $VCenterCredential } elseif ($SddcCredential) { $SddcCredential } else { $null }
     for ($attempt = 1; $attempt -le 2 -and -not $server; $attempt++) {
+        if (-not $cred) {
+            if ($NoPrompt) { break }
+            $cred = Get-Credential -Message "vCenter account for $($t.VCenter) (domain $($t.Domain))"
+            if (-not $cred) { break }
+        }
         try {
             $server = Connect-VIServer -Server $t.VCenter -Credential $cred -ErrorAction Stop
         } catch {
             Write-Log "$($t.VCenter): login failed with $($cred.UserName): $($_.Exception.Message)" "WARN"
-            if ($NoPrompt -or $attempt -eq 2) { break }
-            $cred = Get-Credential -Message "vCenter account for $($t.VCenter) (domain $($t.Domain))"
-            if (-not $cred) { break }
+            $cred = $null
         }
     }
     if ($server -and -not $entry.Version) { $entry.Version = "$($server.Version)" }

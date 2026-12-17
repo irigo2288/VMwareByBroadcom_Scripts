@@ -123,8 +123,11 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.2.1
+    Version : 1.2.2
     Changelog:
+      1.2.2 (2026-12-17) - Passive (standby) uplinks: longer dashes, scaled to the line width,
+                           so they read as dashes at any zoom (HTML and draw.io); legend drawn
+                           with line samples (active, passive, inferred).
       1.2.1 (2026-12-16) - Cables drawn over the hosts and switches (draw.io and HTML): they no
                            longer pass behind the ESXi frame before reaching the vmnic.
       1.2.0 (2026-12-16) - HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1
@@ -191,7 +194,7 @@ param(
     [switch]$ModelOnly
 )
 
-$ScriptVersion = "1.2.1"
+$ScriptVersion = "1.2.2"
 
 #region --- Helper Functions ---
 
@@ -548,7 +551,7 @@ arr(m.hosts).forEach(h=>{
    o.push(`<g data-s="${esc(cats.join(' '))}"><title>${esc(v.tip)}</title><rect x="${v.x}" y="${v.y}" width="${v.w}" height="${v.h}" rx="5" fill="#ffffff" stroke="${unk?'#ff5c8a':'#b8c7d6'}" stroke-width="${unk?2:1}"/><rect x="${v.x}" y="${v.y}" width="5" height="${v.h}" rx="2" fill="${c}"/><text x="${v.x+10}" y="${v.y+15}" fill="#0a2540" font-size="13" font-weight="700">${esc(v.vmk)} <tspan fill="${c}">${esc(v.label)}</tspan></text><text x="${v.x+10}" y="${v.y+29}" fill="#4b6178" font-size="11">${esc(v.line2)}</text>${dots}</g>`)});
  });
 });
-arr(m.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?'stroke-dasharray="8 5"':c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
+arr(m.cables).forEach(c=>{const my=(c.y1+c.y2)/2,d=c.st==='s'?`stroke-dasharray="${Math.max(9,c.w*3.5)} ${Math.max(6,c.w*2.2)}"`:c.st==='i'?'stroke-dasharray="1 4" stroke-linecap="round"':'';
  o.push(`<path data-s="${esc(c.k)}" d="M${c.x1},${c.y1} C${c.x1},${my} ${c.x2},${my} ${c.x2},${c.y2}" fill="none" stroke="${esc(c.c)}" stroke-width="${c.w}" ${d}${c.down?' stroke-opacity=".35"':''}><title>${esc(c.tip)}</title></path>`)});
 if(!arr(m.hosts).length)o.push(`<text x="${m.W/2}" y="${m.H/2}" text-anchor="middle" fill="#4b6178" font-size="20">No host selected</text>`);
 o.push(`<a href="mailto:valentin@vcollin.com"><text x="${m.W-16}" y="${m.H-12}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${M.year} Valentin Collin</text></a>`);svg.innerHTML=o.join('');
@@ -623,7 +626,7 @@ function applyFocus(){svg.querySelectorAll('[data-s]').forEach(el=>{el.style.opa
 bar.innerHTML=Object.keys(L).filter(k=>k!=='local').map(k=>`<button data-k="${esc(k)}" aria-pressed="false"><i style="background:${esc(L[k].c)}"></i>${esc(L[k].l)}</button>`).join('');
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;focus=focus===b.dataset.k?null:b.dataset.k;
  bar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.k===focus));applyFocus()});
-document.getElementById('key').innerHTML='<span>Solid = active uplink · dashed = standby · dotted = inferred (NSX TEP, vSS) · line width = speed · dot = uplink used by the VMkernel adapter</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><b style="background:#0a2540;color:#fff;border-radius:7px;padding:0 6px;font-size:11px;margin-right:6px">C1</b>physical card (PCI address)</span><span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
+document.getElementById('key').innerHTML='<span><svg width="44" height="10" aria-hidden="true"><line x1="2" y1="5" x2="42" y2="5" stroke="#0a2540" stroke-width="3"/></svg> active uplink</span><span><svg width="44" height="10" aria-hidden="true"><line x1="2" y1="5" x2="42" y2="5" stroke="#0a2540" stroke-width="3" stroke-dasharray="10.5 6.6"/></svg> passive (standby) uplink</span><span><svg width="44" height="10" aria-hidden="true"><line x1="2" y1="5" x2="42" y2="5" stroke="#0a2540" stroke-width="3" stroke-dasharray="1 4" stroke-linecap="round"/></svg> inferred (NSX TEP, vSS)</span><span>line color = traffic · width = speed · dot = uplink used by the VMkernel adapter (ring = standby)</span>'+Object.values(M.speeds||{}).map(s=>`<span><s style="background:${esc(s.c)}"></s>${esc(s.l)}</span>`).join('')+'<span><b style="background:#0a2540;color:#fff;border-radius:7px;padding:0 6px;font-size:11px;margin-right:6px">C1</b>physical card (PCI address)</span><span><s style="background:#fff;border-style:dashed"></s>USB NIC</span><span><s style="background:#e5e7eb;border:2px solid #ff5c8a"></s>Link down</span>';
 
 document.getElementById('finds').innerHTML=arr(M.findings).map(f=>`<div class="f ${esc(f.level)}"><b>${esc(f.title)}</b>${esc(f.text)}</div>`).join('');
 render();
@@ -1232,7 +1235,7 @@ foreach ($cluster in $clusters) {
         # Cables last, over the hosts and switches: visible up to the vmnic and the switch port
         foreach ($cb in $cables) {
             $script:cellId++
-            $dash = switch ($cb.st) { 's' { 'dashed=1;dashPattern=8 5;' } 'i' { 'dashed=1;dashPattern=1 3;' } default { '' } }
+            $dash = switch ($cb.st) { 's' { 'dashed=1;dashPattern=3.5 2.2;' } 'i' { 'dashed=1;dashPattern=1 3;' } default { '' } }
             $style = "endArrow=none;startArrow=none;html=1;curved=1;strokeWidth=$($cb.w);strokeColor=$($cb.c);$dash"
             $my = ($cb.y1 + $cb.y2) / 2
             [void]$cells.Append("<object id=`"c$($script:cellId)`" label=`"`" tooltip=`"$(ConvertTo-XmlText $cb.tip)`"><mxCell style=`"$style`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$($cb.x1)`" y=`"$($cb.y1)`" as=`"sourcePoint`"/><mxPoint x=`"$($cb.x2)`" y=`"$($cb.y2)`" as=`"targetPoint`"/><Array as=`"points`"><mxPoint x=`"$($cb.x1)`" y=`"$($my)`"/><mxPoint x=`"$($cb.x2)`" y=`"$($my)`"/></Array></mxGeometry></mxCell></object>")
@@ -1255,7 +1258,14 @@ foreach ($cluster in $clusters) {
             $lx += 150
         }
         $lx = 40; $ly += 28
-        [void](Add-Cell "Solid = active uplink · Dashed = standby · Dotted = inferred (NSX TEP, Standard vSwitch) · Line width = link speed · Dot under a vmnic = uplink used by the VMkernel adapter" "$($txt)fontSize=11;fontColor=#33506e;" $lx $ly 1100 20 "")
+        foreach ($ls in @(@('', 'Active uplink'), @('dashed=1;dashPattern=3.5 2.2;', 'Passive (standby) uplink'), @('dashed=1;dashPattern=1 3;', 'Inferred (NSX TEP, Standard vSwitch)'))) {
+            $script:cellId++
+            [void]$cells.Append("<mxCell id=`"c$($script:cellId)`" style=`"endArrow=none;html=1;strokeWidth=3;strokeColor=#0a2540;$($ls[0])`" edge=`"1`" parent=`"1`"><mxGeometry relative=`"1`" as=`"geometry`"><mxPoint x=`"$lx`" y=`"$($ly + 10)`" as=`"sourcePoint`"/><mxPoint x=`"$($lx + 40)`" y=`"$($ly + 10)`" as=`"targetPoint`"/></mxGeometry></mxCell>")
+            [void](Add-Cell $ls[1] "$($txt)fontSize=11;" ($lx + 46) $ly 230 20 "")
+            $lx += 280
+        }
+        $lx = 40; $ly += 28
+        [void](Add-Cell "Line color = traffic · Line width = link speed · Dot under a vmnic = uplink used by the VMkernel adapter (ring = standby)" "$($txt)fontSize=11;fontColor=#33506e;" $lx $ly 1100 20 "")
 
         $xml = "<mxfile host=`"New-VdsLldDiagram`" version=`"$ScriptVersion`"><diagram id=`"lld`" name=`"$(ConvertTo-XmlText $cluster)`"><mxGraphModel dx=`"$diagW`" dy=`"$($ly + 40)`" grid=`"0`" gridSize=`"10`" guides=`"1`" tooltips=`"1`" connect=`"0`" arrows=`"0`" fold=`"1`" page=`"0`" pageScale=`"1`" math=`"0`" shadow=`"0`"><root><mxCell id=`"0`"/><mxCell id=`"1`" parent=`"0`"/>$($cells.ToString())</root></mxGraphModel></diagram></mxfile>"
         Write-Utf8File "$base.drawio" $xml

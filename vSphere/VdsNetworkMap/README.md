@@ -109,14 +109,15 @@ To check in a lab before relying on the report:
 Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.1 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.2.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
-- **Requirements:** PowerCLI, Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
+- **Requirements:** PowerCLI (VCF.PowerCLI 9.1+ for VCF SSO), Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
 | # | Step | How |
 |---|---|---|
-| 1 | Token, domains and vCenters | SDDC Manager API: `POST /v1/tokens`, `GET /v1/domains`, `GET /v1/vcenters` |
-| 2 | Connect to the vCenter of each domain | `Connect-VIServer` with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
+| 0 | VCF SSO (optional, VCF 9.1+) | `-VcfApiToken`: the API token is exchanged once at VCF Identity Broker for a bearer token, used for SDDC Manager and every vCenter (see [VCF single sign-on](#vcf-single-sign-on-vcf-91)) |
+| 1 | Token, domains and vCenters | SDDC Manager API: `POST /v1/tokens` (or the VCF SSO bearer token), `GET /v1/domains`, `GET /v1/vcenters` |
+| 2 | Connect to the vCenter of each domain | `Connect-VIServer` with VCF SSO (`-VcfApiToken`), or with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
 | 3 | Collect | `Get-VdsNetworkMap.ps1` on the whole vCenter -> `<OutputFolder>\<domain>\<domain>-*.csv` |
 | 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
 | 5 | Overview | `<OutputFolder>\domains.csv`, then `New-VcfNetworkOverview.ps1` -> `VCF-Network-Overview.html` / `.drawio` (every domain) and `<domain>\<domain>-Network-Overview.html` / `.drawio` |
@@ -138,6 +139,13 @@ $cred = Get-Credential administrator@vsphere.local
 # vCenter only (no SDDC Manager): same folders, LLD and index
 .\Get-VcfNetworkMap.ps1 -VCenterServer vc01.example.local, vc02.example.local -VCenterCredential $ro
 
+# VCF 9.1 single sign-on: one API token for SDDC Manager and every vCenter, no other login
+$token = Read-Host "VCF SSO API token" -AsSecureString
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
+
+# vCenter only mode with VCF SSO: PowerCLI finds the VCF SSO instance of each vCenter
+.\Get-VcfNetworkMap.ps1 -VCenterServer vc-mgmt-a.example.local, vc-wld01-a.example.local -VcfApiToken $token
+
 # Scheduled collection: CSV only, never prompts
 .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $cred -NoPrompt -NoDiagram -OutputFolder D:\Reports\VCF
 ```
@@ -150,6 +158,9 @@ $cred = Get-Credential administrator@vsphere.local
 | `-VCenterServer` | | vCenter only mode: one or more vCenter FQDNs, no SDDC Manager |
 | `-SddcCredential` | prompt | SDDC Manager account |
 | `-VCenterCredential` | SDDC Manager credential (prompt in vCenter only mode) | vCenter account (read-only role is enough) |
+| `-VcfApiToken` | | VCF 9.1+ single sign-on: VCF SSO API token (SecureString), used for SDDC Manager and every vCenter. Credentials are only asked for a component that refuses it |
+| `-IdentityBroker` | | FQDN of the VCF Identity Broker. Required with `-VcfApiToken` and `-SddcManager` |
+| `-IdentityBrokerTenant` | `CUSTOMER` | Tenant in the token URL `/acs/t/<tenant>/token` |
 | `-DomainName` | all domains | Workload domains to process (wildcards accepted) |
 | `-OutputFolder` | `.\VcfNetworkMap-<yyyyMMdd-HHmmss>` | Output folder, created if missing |
 | `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-Format` | | Passed to New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 |
@@ -158,10 +169,19 @@ $cred = Get-Credential administrator@vsphere.local
 | `-NoPrompt` | off | Never ask for a credential; a vCenter whose login fails is skipped |
 | `-SkipCertificateCheck` | off | Accept untrusted certificates (SDDC Manager API and vCenter), lab use |
 
+### VCF single sign-on (VCF 9.1+)
+
+From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF components. With an API token, the script logs in once for SDDC Manager and every vCenter:
+
+1. In the VCF console (VCF Operations > Fleet Management > Identity & Access, or the API Access page of a component), create an **API client** with a role that can read the inventory, then **Generate API Token** (valid 30 to 180 days). Keep it in a vault.
+2. Run with `-VcfApiToken` (SecureString) and `-IdentityBroker <FQDN>`. The script exchanges the token at `POST https://<IdentityBroker>/acs/t/<tenant>/token` (`grant_type=urn:custom:vcf:params:oauth:grant-type:api-token`) for a bearer token (valid 30 min by default), sends it to the SDDC Manager API, and logs in to each vCenter with `New-VcfOAuthSecurityContext` + `Connect-VIServer -VcfOAuthSecurityContext` (PowerCLI 9.1). Without `-IdentityBroker` (vCenter only mode), it uses `Connect-VIServer -VcfApiToken` and PowerCLI finds the VCF SSO instance.
+3. A component that refuses the token (workload domain with its own SSO, VCF 5.2 / 9.0) falls back to `-SddcCredential` / `-VCenterCredential`, or a prompt unless `-NoPrompt`.
+
 ### Changelog (Get-VcfNetworkMap.ps1)
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-17 | VCF 9.1 single sign-on: `-VcfApiToken`, `-IdentityBroker`, `-IdentityBrokerTenant`. One VCF SSO API token (VMware Identity Broker) for SDDC Manager and every vCenter, fallback to the credentials for a component that refuses it |
 | 1.1.1 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright in the index footer |
 | 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
 | 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
@@ -236,7 +256,7 @@ Output: `VCF-Network-Overview.html` / `.drawio` (global) and `<domain>-Network-O
 Draws the network low-level design of each cluster from the CSV files above: ESXi hosts, vmnics grouped by VDS / vSS, neighbor switches with their ports, VMkernel adapters with their services, and the cables between them.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.2.1 (see [Changelog](#changelog-new-vdsllddiagramps1))
+- **Version:** 1.2.2 (see [Changelog](#changelog-new-vdsllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no vCenter connection (works offline on CSV files from any environment)
 
 ### What it draws
@@ -244,7 +264,7 @@ Draws the network low-level design of each cluster from the CSV files above: ESX
 | Element | How |
 |---|---|
 | Cable color | Traffic carried by the cable: Management, vMotion, vSAN, NSX TEP, Replication, FT, NVMe/TCP, Provisioning, BMC, VMkernel without service. One line per traffic type |
-| Cable style | Solid = active uplink, dashed = standby uplink, dotted = inferred (NSX TEP and Standard vSwitch: no teaming in the reports) |
+| Cable style | Solid = active uplink, **dashes = passive (standby) uplink** of the traffic, dotted = inferred (NSX TEP and Standard vSwitch: no teaming in the reports) |
 | Cable width | Link speed (100M to 100G) |
 | VMkernel row | Adapter, service, IP, VLAN, MTU; one dot under each vmnic it uses (filled = active, ring = standby, dotted ring = inferred) |
 | Interfaces | vmnic and switch port color = link speed (1G, 10G, 25G, 40/50G, 100G); red border = link down; dashed border = USB NIC (BMC) |
@@ -319,6 +339,7 @@ Per cluster:
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.2 | 2026-12-17 | Passive (standby) uplinks: longer dashes scaled to the line width, readable at any zoom (HTML and draw.io); legend drawn with line samples (active, passive, inferred) |
 | 1.2.1 | 2026-12-16 | Cables drawn over the hosts and switches (draw.io and HTML): they no longer pass behind the ESXi frame before reaching the vmnic |
 | 1.2.0 | 2026-12-16 | HTML page: zoom (mouse wheel, double-click, + / - / Width / Fit / 1:1 buttons) and pan (drag); host picker: standard nodes or every host, first N hosts per site, or hosts chosen one by one (diagram and cabling table redrawn) |
 | 1.1.0 | 2026-12-16 | Vendor: server vendor and model on each host (pill in the vendor color, needs Get-VdsNetworkMap 1.2.0+), switch vendor from CDP / LLDP (switch drawn in the vendor color) |
