@@ -45,8 +45,12 @@
 
 .NOTES
     Author       : Valentin Collin (valentin@vcollin.com)
-    Version      : 1.1.1
+    Version      : 1.2.0
     Changelog:
+      1.2.0 (2026-12-17) - Removed Test-IpInCidr and the "IP inside the subnet" checks on the
+                           TEP gateway, TEP IP ranges and witness IP (the function was not found
+                           on some customer workstations). These IPs are still checked as IPv4,
+                           and TEP ranges still must not overlap or contain the gateway.
       1.1.1 (2026-12-15) - Documentation: author, version and changelog added. No code change.
       1.1.0 (2026-12-14) - Asks the number of vDS and uplinks per vDS; NSX uplink subsets and
                            single-uplink teaming handled.
@@ -208,15 +212,6 @@ function Get-CidrInfo {
     }
 }
 
-function Test-IpInCidr {
-    # $true if the IP is a usable host address of the CIDR (not network, not broadcast)
-    param([string]$Ip, [string]$Cidr)
-    $c = Get-CidrInfo $Cidr
-    if (-not $c -or -not (Test-IPv4 $Ip)) { return $false }
-    $a = ConvertTo-UInt32Ip $Ip
-    return ($a -gt $c.Network -and $a -lt $c.Broadcast)
-}
-
 function Test-Fqdn {
     param([string]$Value)
     if ($Value.Length -gt 253) { return $false }
@@ -231,7 +226,11 @@ function Test-Name {
     return ($Value -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
 }
 
-# Validators used with Read-Value (return $null when OK)
+# Validators used with Read-Value (return $null when OK).
+# Validators built with .GetNewClosure() must not call the functions of this script directly
+# (the closure runs in its own scope, where they may not be found): they call these
+# scriptblocks instead.
+$toUInt32 = ${function:ConvertTo-UInt32Ip}
 $vIPv4 = { param($v) if (-not (Test-IPv4 $v)) { 'Not a valid IPv4 address (e.g. 172.16.44.10).' } }
 $vFqdn = { param($v) if (-not (Test-Fqdn $v)) { 'Not a valid FQDN (e.g. esx05.sfo.example.local).' } }
 $vName = { param($v) if (-not (Test-Name $v)) { 'Use letters, digits, ".", "-" or "_" (max 80 chars, no spaces).' } }
@@ -460,23 +459,21 @@ if ($useOverlay) {
     Write-Hint 'Static IP pool for the AZ2 host TEPs (one IP per active uplink per host).'
     $poolName = Read-Value -Prompt 'AZ2 TEP IP pool name' -Default "$base-az2-host-ip-pool01" -Validator $vName
     $poolCidr = Read-Value -Prompt 'AZ2 TEP subnet (CIDR)' -Validator $vCidr
-    $poolGw = Read-Value -Prompt 'AZ2 TEP gateway' -Validator {
-        param($v)
-        if (-not (Test-IPv4 $v)) { return 'Not a valid IPv4 address.' }
-        if (-not (Test-IpInCidr $v $poolCidr)) { return "Gateway is not a host address of $poolCidr." }
-    }.GetNewClosure()
+    $poolGw = Read-Value -Prompt 'AZ2 TEP gateway' -Validator $vIPv4
     $ranges = @()
     $poolSize = 0
     do {
         $start = Read-Value -Prompt '  Range start IP' -Validator {
             param($v)
-            if (-not (Test-IpInCidr $v $poolCidr)) { return "Not a host address of $poolCidr." }
+            $e = & $vIPv4 $v
+            if ($e) { return $e }
             if ($v -eq $poolGw) { return 'The range cannot contain the gateway.' }
         }.GetNewClosure()
         $end = Read-Value -Prompt '  Range end IP' -Validator {
             param($v)
-            if (-not (Test-IpInCidr $v $poolCidr)) { return "Not a host address of $poolCidr." }
-            $s = ConvertTo-UInt32Ip $start; $e = ConvertTo-UInt32Ip $v; $g = ConvertTo-UInt32Ip $poolGw
+            $err = & $vIPv4 $v
+            if ($err) { return $err }
+            $s = & $toUInt32 $start; $e = & $toUInt32 $v; $g = & $toUInt32 $poolGw
             if ($e -lt $s) { return 'End IP is lower than start IP.' }
             if ($g -ge $s -and $g -le $e) { return 'The range cannot contain the gateway.' }
             foreach ($r in $ranges) {
@@ -514,10 +511,7 @@ $wIfLabel = 'management (vmk0)'
 if ($wIfIdx -eq 1) { $wIfLabel = 'vSAN / witness (vmk1)' }
 Write-Hint "Give the IP address and subnet of the witness $wIfLabel interface."
 $wCidr = Read-Value -Prompt "Witness $wIfLabel subnet (CIDR)" -Validator $vCidr
-$wIp = Read-Value -Prompt "Witness $wIfLabel IP address" -Validator {
-    param($v)
-    if (-not (Test-IpInCidr $v $wCidr)) { return "Not a host address of $wCidr." }
-}.GetNewClosure()
+$wIp = Read-Value -Prompt "Witness $wIfLabel IP address" -Validator $vIPv4
 
 Write-Hint 'Data hosts side: witness traffic can use the vSAN VMkernel of the data hosts (shared),'
 Write-Hint 'or be separated from vSAN traffic (Witness Traffic Separation, VCF examples use "false").'
