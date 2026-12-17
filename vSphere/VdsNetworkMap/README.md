@@ -8,7 +8,7 @@ Four scripts, one goal: **a network diagram of every cluster of a VCF instance**
 ## 1. Prepare (once)
 
 ```powershell
-# PowerCLI (VCF.PowerCLI 9.1+ is needed for VCF single sign-on)
+# PowerCLI (VCF.PowerCLI 9.1+ is needed for the VCF 9.1 token)
 Install-Module VCF.PowerCLI -Scope CurrentUser -AllowClobber -SkipPublisherCheck
 
 # Get the scripts, keep the four .ps1 files together in one folder
@@ -17,22 +17,49 @@ cd C:\Scripts\VCF\vSphere\VdsNetworkMap
 Get-ChildItem *.ps1 | Unblock-File   # only if the files were downloaded as a zip
 ```
 
-## 2. Run: pick your case
+## 2. Run: pick your VCF version
 
-| Your environment | Command |
-|---|---|
-| **VCF 9.1** with VCF single sign-on (one API token, no password) | `.\Get-VcfNetworkMap.ps1 -VcfOperations <ops-fqdn> -VcfApiToken $token -IdentityBroker <identity-broker-fqdn>` |
-| **VCF 5.2 / 9.0** (or VCF 9.1 without token) | `.\Get-VcfNetworkMap.ps1 -SddcManager <sddc-manager-fqdn>` |
-| **vSphere without VCF**, or a few vCenters only | `.\Get-VcfNetworkMap.ps1 -VCenterServer <vc1-fqdn>, <vc2-fqdn>` |
+First check your version (VCF Operations or SDDC Manager *About*, or vCenter version: 8.0 U3 = VCF 5.2, 9.0.x = VCF 9.0, 9.1.x = VCF 9.1).
 
-Add `-SkipCertificateCheck` in a lab with self-signed certificates. Accounts are asked for when needed.
+| | VCF 5.2 | VCF 9.0 | VCF 9.1 |
+|---|---|---|---|
+| Domain list from | SDDC Manager | SDDC Manager | **VCF Operations** (recommended) or SDDC Manager |
+| Login | Account + password | Account + password | **One API token** (VCF single sign-on), or account + password |
+| PowerCLI | VMware.PowerCLI 13.x or VCF.PowerCLI | VCF.PowerCLI 9.x | **VCF.PowerCLI 9.1+** for the token |
+| Command | Case A | Case A | **Case B** (or case A) |
 
-**Token for VCF single sign-on (VCF 9.1):** in VCF Operations, *Fleet Management > Identity & Access > API Access > API Clients*: create a client with a role that can read the inventory, then *Generate API Token* and copy it (shown once, valid 30 to 180 days). The Identity Broker FQDN is shown on the same page (embedded mode: usually the management vCenter). Then:
+### Case A: VCF 5.2 and VCF 9.0 (SDDC Manager + account)
+
+```powershell
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local
+```
+
+The script asks for the SDDC Manager account (e.g. `administrator@vsphere.local`), and uses it for the vCenters too. A workload domain with its own SSO: the script asks for another account for its vCenter. Read-only vCenter account: add `-VCenterCredential (Get-Credential)`.
+
+### Case B: VCF 9.1 (VCF Operations + API token, no password)
+
+VCF 9.1 adds VCF single sign-on (VMware Identity Broker). It covers VCF Operations and the vCenters, **not SDDC Manager**: that is why the domain list is read from VCF Operations.
+
+1. Create the token (once, valid 30 to 180 days): in VCF Operations, *Fleet Management > Identity & Access > API Access > API Clients*, create a client with a role that can read the inventory, then *Generate API Token* and copy it (shown once).
+2. Note the **Identity Broker FQDN**, shown on the same page (embedded mode: usually the management vCenter).
+3. Run:
 
 ```powershell
 $token = Read-Host "VCF SSO API token" -AsSecureString
 .\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt.example.local
 ```
+
+No token yet on VCF 9.1? Case A still works.
+
+### Case C: vSphere without VCF, or only some vCenters (any version)
+
+```powershell
+.\Get-VcfNetworkMap.ps1 -VCenterServer vc01.example.local, vc02.example.local
+```
+
+On VCF 9.1, add `-VcfApiToken $token` to log in with the token instead of an account.
+
+In a lab with self-signed certificates, add `-SkipCertificateCheck` to any case.
 
 ## 3. Open the result
 
@@ -47,10 +74,10 @@ Everything goes to `.\VcfNetworkMap-<date>-<time>\`. Open **`index.html`** in a 
 | Message | Fix |
 |---|---|
 | `The term '\Get-VcfNetworkMap.ps1' is not recognized` | Start with `.\` (dot backslash) and run it from the script folder |
-| `This PowerCLI has no VCF SSO support` | Install VCF.PowerCLI 9.1+ (step 1), open a new PowerShell window |
+| `This PowerCLI has no VCF SSO support` | The token needs VCF 9.1 and VCF.PowerCLI 9.1+: install it (step 1) and open a new PowerShell window, or use case A |
 | `Authenticode issuer ... is not matching` during `Install-Module` | Add `-SkipPublisherCheck` (old modules signed by VMware, new ones by Broadcom) |
 | `... cannot be loaded ... not digitally signed` | `Unblock-File` on the scripts, or `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
-| SDDC Manager refuses the token | Normal: SDDC Manager is not part of VCF SSO. On VCF 9.1 use `-VcfOperations` |
+| SDDC Manager refuses the token | Normal: SDDC Manager is not part of VCF SSO. On VCF 9.1 use case B (`-VcfOperations`) |
 | A vCenter login fails | The script asks for another account for that vCenter (or skips it with `-NoPrompt`) |
 | Empty or wrong domain list with `-VcfOperations` | Send the JSON files of `<output>\ops-discovery\` to the author |
 
