@@ -23,7 +23,7 @@ cd C:\Scripts\VCF\vSphere\VsanLld
 | Large cluster, faster collection | add `-NoPolicyScan` (no storage policy per VM) |
 | Whole VCF instance | `..\VdsNetworkMap\Get-VcfNetworkMap.ps1 ...` (see its quick start) |
 
-VCF 9.1 with a VCF SSO token: connect first with `Connect-VIServer vc01.example.local -VcfApiToken $token`, then run `Get-VsanClusterMap.ps1` without `-vCenterServer`.
+Lab with a self-signed certificate: add `-SkipCertificateCheck`. VCF 9.1 with a VCF SSO token: connect first with `Connect-VIServer vc01.example.local -VcfApiToken $token`, then run `Get-VsanClusterMap.ps1` without `-vCenterServer`.
 
 ## 3. Open the result
 
@@ -90,6 +90,7 @@ Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 | `-FilePrefix` | `VsanClusterMap-<yyyyMMdd-HHmmss>` | File name prefix |
 | `-NoPolicyScan` | off | Skip the storage policies in use |
 | `-NoEsxcli` | off | No esxcli call (ESA disks are then not listed) |
+| `-SkipCertificateCheck` | off | Accept an untrusted vCenter certificate (this PowerShell session only), lab use |
 
 ## Output (";" delimiter, UTF-8)
 

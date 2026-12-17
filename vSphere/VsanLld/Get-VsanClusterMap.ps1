@@ -56,6 +56,10 @@
     Skip the storage policies in use (reading the policy of every VM can take a few minutes
     on large clusters). The capacity views of the diagram then use the vSAN default rules.
 
+.PARAMETER SkipCertificateCheck
+    Accept an untrusted vCenter certificate (PowerCLI InvalidCertificateAction Ignore, for this
+    PowerShell session only). Lab use.
+
 .PARAMETER NoEsxcli
     Do not call esxcli on the hosts. ESA disks are then not listed (OSA disk groups are
     still read from the vSphere API).
@@ -76,6 +80,11 @@
 
     Clusters whose name starts with robo, reusing an existing Connect-VIServer session,
     without the storage policy scan.
+
+.EXAMPLE
+    .\Get-VsanClusterMap.ps1 -vCenterServer vc-lab.example.local -SkipCertificateCheck
+
+    Lab vCenter with a self-signed certificate.
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
@@ -110,7 +119,10 @@ param(
     [switch]$NoPolicyScan,
 
     [Parameter(Mandatory = $false)]
-    [switch]$NoEsxcli
+    [switch]$NoEsxcli,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipCertificateCheck
 )
 
 #region --- Helper Functions ---
@@ -182,6 +194,10 @@ function Get-VsanApi {
 #endregion
 
 #region --- vCenter Connection ---
+
+if ($SkipCertificateCheck) {
+    Set-PowerCLIConfiguration -InvalidCertificateAction Ignore -Scope Session -Confirm:$false | Out-Null
+}
 
 if (-not $global:DefaultVIServer -or $global:DefaultVIServer.IsConnected -eq $false) {
     if (-not $vCenterServer) {
