@@ -92,8 +92,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.2
+    Version : 1.0.3
     Changelog:
+      1.0.3 (2026-12-17) - Fix: "Index operation failed" on a VMkernel adapter whose port group has
+                           no active uplink in its teaming (empty NIC order).
       1.0.2 (2026-12-17) - The vCenter account is asked with Read-Host in the console: the Windows
                            login dialog of Get-Credential could open hidden behind other windows.
       1.0.1 (2026-12-17) - -Credential, or the vCenter account is asked in the console (no login
@@ -455,7 +457,7 @@ foreach ($cl in $vsanClusters) {
             }
         }
         $pnicByDevice = @{}; $pnicByKey = @{}
-        foreach ($p in $net.Pnic) { $pnicByDevice[$p.Device] = $p; $pnicByKey[$p.Key] = $p }
+        foreach ($p in @($net.Pnic | Where-Object { $_ -and $_.Device })) { $pnicByDevice[$p.Device] = $p; if ($p.Key) { $pnicByKey[$p.Key] = $p } }
         # uplink name -> vmnic, per VDS
         $nicOfUplink = @{}
         foreach ($ps in $net.ProxySwitch) {
@@ -472,13 +474,13 @@ foreach ($cl in $vsanClusters) {
         $hintByNic = @{}
         try {
             $netSys = Get-View -Server $server -Id $hv.ConfigManager.NetworkSystem -ErrorAction Stop
-            foreach ($hint in $netSys.QueryNetworkHint($null)) { $hintByNic[$hint.Device] = $hint }
+            foreach ($hint in @($netSys.QueryNetworkHint($null) | Where-Object { $_ -and $_.Device })) { $hintByNic[$hint.Device] = $hint }
         } catch {
             Write-Log "$($vmh.Name): QueryNetworkHint failed: $($_.Exception.Message)" "WARN"
         }
         $neighborOf = {
             param([string]$Nic)
-            $hint = $hintByNic[$Nic]
+            $hint = if ($Nic) { $hintByNic[$Nic] } else { $null }
             if (-not $hint) { return "" }
             if ($hint.ConnectedSwitchPort -and $hint.ConnectedSwitchPort.DevId) { return "$($hint.ConnectedSwitchPort.DevId) $($hint.ConnectedSwitchPort.PortId)".Trim() }
             if ($hint.LldpInfo -and $hint.LldpInfo.Parameter) {
@@ -509,10 +511,11 @@ foreach ($cl in $vsanClusters) {
                 if ($spg) {
                     $switchName = $spg.Vswitch -replace '^.*-', ''
                     $order = if ($spg.ComputedPolicy -and $spg.ComputedPolicy.NicTeaming) { $spg.ComputedPolicy.NicTeaming.NicOrder } else { $null }
-                    if ($order) { $active = @($order.ActiveNic); $standby = @($order.StandbyNic) }
+                    if ($order) { $active = @($order.ActiveNic | Where-Object { $_ }); $standby = @($order.StandbyNic | Where-Object { $_ }) }
                 }
             }
-            $speeds = @($active | ForEach-Object { $p = $pnicByDevice[$_]; if ($p -and $p.LinkSpeed) { $p.LinkSpeed.SpeedMb } else { 0 } })
+            $active = @($active | Where-Object { $_ }); $standby = @($standby | Where-Object { $_ })
+            $speeds = @($active | ForEach-Object { $p = $pnicByDevice["$_"]; if ($p -and $p.LinkSpeed) { $p.LinkSpeed.SpeedMb } else { 0 } })
             $svc = if ($servicesByVmk.ContainsKey($vnic.Device)) { @($servicesByVmk[$vnic.Device]) } else { @() }
             $netReport.Add([PSCustomObject][ordered]@{
                 Cluster         = $cl.Name
