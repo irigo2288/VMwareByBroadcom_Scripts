@@ -14,9 +14,16 @@
 
     Steps:
       0. VCF 9.1+ single sign-on (optional, -VcfApiToken): the VCF SSO API token is exchanged
-         once at VCF Identity Broker for a bearer token, used for SDDC Manager and for every
+         once at VCF Identity Broker for a bearer token, used for VCF Operations and for every
          vCenter of the instance: no separate login per component (see VCF SSO below)
-      1. SDDC Manager API: POST /v1/tokens (token), GET /v1/domains and GET /v1/vcenters
+      1. Inventory, one of:
+           -SddcManager (VCF 5.2 / 9.x): SDDC Manager API, POST /v1/tokens (own credential:
+              SDDC Manager is not part of VCF SSO), GET /v1/domains and GET /v1/vcenters
+           -VcfOperations (VCF 9.1+, with VCF SSO): VCF Operations API, GET /suite-api/api/adapters,
+              then GET /suite-api/api/integrations/vcf/<id>/domains (+ domain details)
+              -> workload domain name, type and vCenter. Without a readable VCF integration,
+              one entry per vCenter adapter of VCF Operations. The raw answers are saved in
+              <OutputFolder>\ops-discovery for troubleshooting.
          -> workload domain name, type (MANAGEMENT / VI) and vCenter FQDN
       2. For each domain in scope (-DomainName, wildcards accepted):
            a. Connect-VIServer to its vCenter (-VCenterCredential, or the SDDC Manager
@@ -41,13 +48,13 @@
         -IdentityBroker. The script exchanges it for a bearer token:
           POST https://<IdentityBroker>/acs/t/<tenant>/token
                grant_type=urn:custom:vcf:params:oauth:grant-type:api-token, api_token=<token>
-        and uses it for SDDC Manager (Authorization: Bearer). vCenter logins use the PowerCLI
+        and uses it for VCF Operations (Authorization: Bearer). SDDC Manager does not accept
+        it (not part of VCF SSO): use -VcfOperations on VCF 9.1. vCenter logins use the PowerCLI
         9.1 VCF SSO support: New-VcfOAuthSecurityContext + Connect-VIServer
         -VcfOAuthSecurityContext (or Connect-VIServer -VcfApiToken without -IdentityBroker,
         PowerCLI then finds the VCF SSO instance of the vCenter).
-      - A component that refuses the token (e.g. a workload domain with its own SSO, or a
-        VCF 5.2 / 9.0 instance) falls back to the credential (-SddcCredential /
-        -VCenterCredential, or prompted for unless -NoPrompt).
+      - A vCenter that refuses the token (e.g. a workload domain with its own SSO) falls back
+        to -VCenterCredential, or a prompt unless -NoPrompt.
       Needs VCF.PowerCLI 9.1+ (module VMware.Vcf.Sso) for the vCenter part.
 
     Read-only: nothing is changed in SDDC Manager, vCenter, the hosts or the switches.
@@ -61,6 +68,13 @@
     vCenter only mode: one or more vCenter FQDNs, no SDDC Manager (non-VCF vSphere, or
     SDDC Manager not reachable). Each vCenter gets its own folder and section in the index.
 
+.PARAMETER VcfOperations
+    VCF 9.1+: FQDN of VCF Operations, read for the workload domains and their vCenter instead
+    of SDDC Manager. With -VcfApiToken and -IdentityBroker (VCF SSO), or -OpsCredential.
+
+.PARAMETER OpsCredential
+    VCF Operations account (local, e.g. admin), when -VcfApiToken is not used.
+
 .PARAMETER SddcCredential
     SDDC Manager account (e.g. administrator@vsphere.local, any role can read domains).
     Prompted for when not given.
@@ -72,13 +86,13 @@
 .PARAMETER VcfApiToken
     VCF 9.1+ single sign-on: VCF SSO API token (refresh token of an API client), as a
     SecureString (Read-Host -AsSecureString, or ConvertTo-SecureString from a vault). Used
-    for SDDC Manager and every vCenter; credentials are then only asked for a component that
-    refuses it.
+    for VCF Operations (-VcfOperations) and every vCenter; a vCenter credential is only asked
+    for a vCenter that refuses it. Not accepted by SDDC Manager.
 
 .PARAMETER IdentityBroker
     FQDN of the VCF Identity Broker (VCF SSO) instance: the embedded one in the management
-    vCenter, or the appliance. Required with -VcfApiToken and -SddcManager (token exchange
-    for the SDDC Manager API). Optional in vCenter only mode.
+    vCenter, or the appliance. Required with -VcfApiToken and -VcfOperations (token exchange
+    for the VCF Operations API). Optional otherwise.
 
 .PARAMETER IdentityBrokerTenant
     Identity Broker tenant in the token URL /acs/t/<tenant>/token. Default: CUSTOMER.
@@ -137,9 +151,15 @@
 
 .EXAMPLE
     $token = Read-Host "VCF SSO API token" -AsSecureString
-    .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
+    .\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
 
-    VCF 9.1 single sign-on: one API token for SDDC Manager and every vCenter, no other login.
+    VCF 9.1 single sign-on: domains and vCenters from VCF Operations, one API token for
+    VCF Operations and every vCenter, no other login.
+
+.EXAMPLE
+    .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VcfApiToken $token
+
+    SDDC Manager with its own account, vCenters with the VCF SSO token.
 
 .EXAMPLE
     .\Get-VcfNetworkMap.ps1 -VCenterServer vc-mgmt-a.example.local, vc-wld01-a.example.local -VcfApiToken $token
@@ -157,8 +177,10 @@
     Changelog:
       1.2.0 (2026-12-17) - VCF 9.1 single sign-on: -VcfApiToken, -IdentityBroker and
                            -IdentityBrokerTenant. One VCF SSO API token (VMware Identity Broker)
-                           for SDDC Manager and every vCenter; fallback to the credentials for a
-                           component that refuses it.
+                           for VCF Operations and every vCenter; fallback to the credentials for a
+                           vCenter that refuses it. New -VcfOperations / -OpsCredential inventory
+                           source (VCF 9.1: domains and vCenters from VCF Operations), SDDC
+                           Manager kept for VCF 5.2 / 9.0 (own credential, not in VCF SSO).
       1.1.1 (2026-12-16) - Signature "Made by valentin@vcollin.com" and copyright in the index footer.
       1.1.0 (2026-12-16) - Network overview: global view and one view per workload domain
                            (New-VcfNetworkOverview.ps1), domains.csv, links in index.html.
@@ -183,6 +205,12 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'VCenter')]
     [string[]]$VCenterServer,
 
+    [Parameter(Mandatory = $true, ParameterSetName = 'Ops')]
+    [string]$VcfOperations,
+
+    [Parameter(Mandatory = $false, ParameterSetName = 'Ops')]
+    [System.Management.Automation.PSCredential]$OpsCredential,
+
     [Parameter(Mandatory = $false)]
     [System.Management.Automation.PSCredential]$VCenterCredential,
 
@@ -196,6 +224,7 @@ param(
     [string]$IdentityBrokerTenant = "CUSTOMER",
 
     [Parameter(Mandatory = $false, ParameterSetName = 'Sddc')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Ops')]
     [string[]]$DomainName,
 
     [Parameter(Mandatory = $false)]
@@ -266,6 +295,49 @@ function Invoke-SddcApi {
     return Invoke-RestMethod @params
 }
 
+# VCF Operations REST call (suite-api), with the VCF SSO bearer token or an OpsToken
+function Invoke-OpsApi {
+    param([string]$Method = "GET", [string]$Path, $Body, [string]$Auth)
+    $params = @{
+        Method      = $Method
+        Uri         = "https://$VcfOperations$Path"
+        ContentType = "application/json"
+        Headers     = @{ Accept = "application/json" }
+        ErrorAction = "Stop"
+    }
+    if ($Auth) { $params.Headers.Authorization = $Auth }
+    if ($null -ne $Body) { $params.Body = ($Body | ConvertTo-Json -Depth 5) }
+    if ($SkipCertificateCheck -and $PSVersionTable.PSVersion.Major -ge 6) { $params.SkipCertificateCheck = $true }
+    return Invoke-RestMethod @params
+}
+
+# First non-empty property among several possible names (API field names vary by version)
+function Get-FirstProp {
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    foreach ($n in $Names) {
+        $pp = $Object.PSObject.Properties[$n]
+        if ($pp -and $null -ne $pp.Value -and "$($pp.Value)" -ne '') { return $pp.Value }
+    }
+    return $null
+}
+
+# "https://vc01.example.local/sdk" or "vc01.example.local:443" -> "vc01.example.local"
+function ConvertTo-HostName {
+    param([string]$Url)
+    return (("$Url".Trim() -replace '^[a-zA-Z]+://', '') -split '[/:]')[0]
+}
+
+# Value of a resource identifier (VCURL...): {identifierType:{name},value} or {name,value}
+function Get-OpsIdentifier {
+    param($Identifiers, [string]$Pattern)
+    foreach ($i in @($Identifiers)) {
+        $n = if ($i.identifierType) { $i.identifierType.name } else { $i.name }
+        if ("$n" -match $Pattern -and $i.value) { return "$($i.value)" }
+    }
+    return $null
+}
+
 # VCF SSO: API token -> bearer token at VCF Identity Broker (VCF 9.1+)
 function Get-VcfSsoBearer {
     $params = @{
@@ -332,13 +404,14 @@ public class TrustAllCertsPolicy : ICertificatePolicy {
 }
 
 $sddcMode = ($PSCmdlet.ParameterSetName -eq 'Sddc')
+$opsMode  = ($PSCmdlet.ParameterSetName -eq 'Ops')
 $useSso = $null -ne $VcfApiToken
 $apiTokenText = $null
 $ssoBearer = $null
 if ($useSso) {
     $apiTokenText = [System.Net.NetworkCredential]::new('', $VcfApiToken).Password
-    if ($sddcMode -and -not $IdentityBroker) {
-        Write-Log "-IdentityBroker is required with -VcfApiToken and -SddcManager (FQDN of the VCF Identity Broker)." "ERROR"
+    if ($opsMode -and -not $IdentityBroker) {
+        Write-Log "-IdentityBroker is required with -VcfApiToken and -VcfOperations (FQDN of the VCF Identity Broker)." "ERROR"
         exit 1
     }
     $connectCmd = Get-Command Connect-VIServer
@@ -356,8 +429,17 @@ if ($useSso) {
         }
     }
 }
-# With VCF SSO, credentials are only asked when a component refuses the token
-if ($sddcMode -and -not $SddcCredential -and -not $useSso) {
+# SDDC Manager does not take part in VCF SSO: it always uses its own credential.
+# With VCF SSO, vCenter credentials are only asked when a vCenter refuses the token.
+if ($opsMode -and -not $ssoBearer -and -not $OpsCredential) {
+    if ($NoPrompt) {
+        Write-Log "-OpsCredential (or -VcfApiToken with -IdentityBroker) is required with -VcfOperations and -NoPrompt." "ERROR"
+        exit 1
+    }
+    $OpsCredential = Get-Credential -Message "VCF Operations account ($VcfOperations)"
+    if (-not $OpsCredential) { exit 1 }
+}
+if ($sddcMode -and -not $SddcCredential) {
     if ($NoPrompt) {
         Write-Log "-SddcCredential is required with -NoPrompt." "ERROR"
         exit 1
@@ -367,6 +449,7 @@ if ($sddcMode -and -not $SddcCredential -and -not $useSso) {
 }
 if (-not $VCenterCredential -and -not $useSso) {
     if ($sddcMode) { $VCenterCredential = $SddcCredential }
+    elseif ($opsMode) { $VCenterCredential = $null }  # asked per vCenter if needed
     elseif ($NoPrompt) {
         Write-Log "-VCenterCredential is required with -NoPrompt." "ERROR"
         exit 1
@@ -384,7 +467,78 @@ $OutputFolder = (Resolve-Path $OutputFolder).Path
 #region --- Targets: SDDC Manager domains and vCenters, or the given vCenters ---
 
 $targets = [System.Collections.Generic.List[object]]::new()
-if (-not $sddcMode) {
+if ($opsMode) {
+    # VCF 9.1+: workload domains and vCenters from VCF Operations (VCF integrations)
+    Write-Log "Connecting to VCF Operations: $VcfOperations"
+    $dumpFolder = Join-Path $OutputFolder "ops-discovery"
+    if (-not (Test-Path $dumpFolder)) { New-Item -ItemType Directory -Path $dumpFolder -Force | Out-Null }
+    $saveJson = { param($Obj, [string]$Name) try { $Obj | ConvertTo-Json -Depth 12 | Set-Content -Path (Join-Path $dumpFolder $Name) -Encoding UTF8 } catch { } }
+    try {
+        if ($ssoBearer) {
+            $opsAuth = "Bearer $ssoBearer"
+        } else {
+            $acq = Invoke-OpsApi -Method POST -Path "/suite-api/api/auth/token/acquire" -Body @{
+                username = $OpsCredential.UserName
+                password = $OpsCredential.GetNetworkCredential().Password
+            }
+            if (-not $acq.token) { throw "no token in the answer" }
+            $opsAuth = "OpsToken $($acq.token)"
+        }
+        $adapters = Invoke-OpsApi -Path "/suite-api/api/adapters" -Auth $opsAuth
+        & $saveJson $adapters "adapters.json"
+    } catch {
+        Write-Log "VCF Operations API error: $_" "ERROR"
+        exit 1
+    }
+    Write-Log "VCF Operations: connected ($(if ($ssoBearer) { 'VCF SSO token' } else { $OpsCredential.UserName }))" "SUCCESS"
+    $instances = @($adapters.adapterInstancesInfoDto)
+    $found = [System.Collections.Generic.List[object]]::new()
+    # 1. VCF integrations -> domains (name, type, vCenter)
+    foreach ($a in @($instances | Where-Object { "$($_.resourceKey.adapterKindKey) $($_.resourceKey.resourceKindKey)" -match 'VCF' })) {
+        try { $resp = Invoke-OpsApi -Path "/suite-api/api/integrations/vcf/$($a.id)/domains" -Auth $opsAuth } catch { Write-Verbose "No domains for adapter $($a.id): $_"; continue }
+        & $saveJson $resp "vcf-$($a.id)-domains.json"
+        $list = if ($resp -is [array]) { $resp } else { @($resp.PSObject.Properties | Where-Object { $_.Value -is [array] } | Select-Object -First 1 | ForEach-Object { $_.Value }) }
+        foreach ($d in $list) {
+            $dName = Get-FirstProp $d @('domainName', 'name')
+            $dId   = Get-FirstProp $d @('domainId', 'id')
+            $dType = Get-FirstProp $d @('domainType', 'type')
+            $vcUrl = Get-FirstProp $d @('vcUrl', 'vcenterUrl', 'vCenterUrl', 'vcenterFqdn')
+            if ((-not $vcUrl -or -not $dType) -and $dId) {
+                try {
+                    $det = Invoke-OpsApi -Path "/suite-api/api/integrations/vcf/$($a.id)/domains/$dId" -Auth $opsAuth
+                    & $saveJson $det "vcf-$($a.id)-domain-$dId.json"
+                    if (-not $vcUrl) { $vcUrl = Get-FirstProp $det @('vcUrl', 'vcenterUrl') }
+                    if (-not $vcUrl -and $det.vcfDomainVcenter) { $vcUrl = Get-OpsIdentifier $det.vcfDomainVcenter.resourceIdentifiers 'VCURL' }
+                    if (-not $dType) { $dType = Get-FirstProp $det @('domainType', 'type') }
+                    if (-not $dName) { $dName = Get-FirstProp $det @('domainName', 'name') }
+                } catch { Write-Verbose "Domain $dId details: $_" }
+            }
+            if (-not $vcUrl) { Write-Log "Domain $($dName): no vCenter in VCF Operations, skipped." "WARN"; continue }
+            $found.Add([PSCustomObject]@{ Domain = "$dName"; Type = "$dType"; VCenter = (ConvertTo-HostName $vcUrl) })
+        }
+    }
+    # 2. No VCF integration readable: one entry per vCenter adapter instance
+    if ($found.Count -eq 0) {
+        Write-Log "No VCF domain found in VCF Operations, using its vCenter adapters." "WARN"
+        foreach ($a in @($instances | Where-Object { $_.resourceKey.adapterKindKey -eq 'VMWARE' })) {
+            $vcUrl = Get-OpsIdentifier $a.resourceKey.resourceIdentifiers 'VCURL'
+            if ($vcUrl) { $found.Add([PSCustomObject]@{ Domain = "$($a.resourceKey.name)"; Type = ""; VCenter = (ConvertTo-HostName $vcUrl) }) }
+        }
+    }
+    $seen = @{}
+    foreach ($f in $found) {
+        if (-not $f.VCenter -or $seen[$f.VCenter]) { continue }
+        $seen[$f.VCenter] = $true
+        if (-not $f.Domain) { $f.Domain = ($f.VCenter -split '\.')[0] }
+        $f.Type = if ($f.Type -match 'MGMT|MANAGEMENT') { 'MANAGEMENT' } elseif ($f.Type) { 'VI' } elseif ($f.Domain -match 'm01|mgmt|management') { 'MANAGEMENT' } else { 'VI' }
+    }
+    $found = @($found | Where-Object { $_.VCenter } | Sort-Object VCenter -Unique)
+    Write-Log "$($found.Count) workload domain(s) / vCenter(s) in VCF Operations (raw answers in $dumpFolder)" "SUCCESS"
+    foreach ($f in ($found | Sort-Object @{ Expression = { if ($_.Type -eq 'MANAGEMENT') { 0 } else { 1 } } }, Domain)) {
+        if ($DomainName -and -not @($DomainName | Where-Object { $f.Domain -like $_ }).Count) { continue }
+        $targets.Add([PSCustomObject]@{ Domain = $f.Domain; Type = $f.Type; Status = ""; VCenter = $f.VCenter; Version = "" })
+    }
+} elseif (-not $sddcMode) {
     # vCenter only: no SDDC Manager, one entry per vCenter
     foreach ($v in $VCenterServer) {
         $targets.Add([PSCustomObject]@{ Domain = ($v -split '\.')[0]; Type = "vCenter"; Status = ""; VCenter = $v; Version = "" })
@@ -392,21 +546,6 @@ if (-not $sddcMode) {
 } else {
 Write-Log "Connecting to SDDC Manager: $SddcManager"
 $token = $null
-if ($ssoBearer) {
-    # VCF SSO bearer token, accepted by the SDDC Manager API of VCF 9.1+
-    try {
-        $domains = @((Invoke-SddcApi -Path "/v1/domains" -Token $ssoBearer).elements)
-        $token = $ssoBearer
-        Write-Log "SDDC Manager: VCF SSO token accepted" "SUCCESS"
-    } catch {
-        Write-Log "SDDC Manager refused the VCF SSO token ($($_.Exception.Message)): falling back to a credential." "WARN"
-        if (-not $SddcCredential) {
-            if ($NoPrompt) { Write-Log "-SddcCredential is required with -NoPrompt when the token is refused." "ERROR"; exit 1 }
-            $SddcCredential = Get-Credential -Message "SDDC Manager account ($SddcManager)"
-            if (-not $SddcCredential) { exit 1 }
-        }
-    }
-}
 try {
     if (-not $token) {
         $tokenResp = Invoke-SddcApi -Method POST -Path "/v1/tokens" -Body @{
@@ -569,8 +708,8 @@ if ($globalOverview) {
     $gw = if ($globalOverview.Warnings) { " · <span class=`"w`">$($globalOverview.Warnings) cross-domain warning(s)</span>" } else { "" }
     $globalBlock = "<section><h2>Network overview <small>every domain on one page</small></h2><p>$($gl -join ' · ')$gw</p></section>"
 }
-$sourceName = if ($sddcMode) { $SddcManager } else { $VCenterServer -join ', ' }
-$sourceText = if ($sddcMode) { "SDDC Manager $SddcManager" } else { "vCenter $($VCenterServer -join ', ')" }
+$sourceName = if ($sddcMode) { $SddcManager } elseif ($opsMode) { $VcfOperations } else { $VCenterServer -join ', ' }
+$sourceText = if ($sddcMode) { "SDDC Manager $SddcManager" } elseif ($opsMode) { "VCF Operations $VcfOperations" } else { "vCenter $($VCenterServer -join ', ')" }
 $index = @"
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -583,7 +722,7 @@ p{margin:0 0 10px;color:#4b6178}table{border-collapse:collapse;width:100%}th,td{
 a{color:#0b62c4}.w{color:#c0264f;font-weight:600}.ok{color:#178a5a}small{display:block;color:#4b6178}
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
-<header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
+<header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode -or $opsMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
 <main>$globalBlock$($rows -join "`n")</main>
 <footer>Get-VcfNetworkMap $ScriptVersion · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · &copy; $((Get-Date).Year) Valentin Collin</footer>
 </body></html>

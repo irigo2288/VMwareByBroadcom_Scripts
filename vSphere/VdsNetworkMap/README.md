@@ -115,8 +115,8 @@ Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager 
 
 | # | Step | How |
 |---|---|---|
-| 0 | VCF SSO (optional, VCF 9.1+) | `-VcfApiToken`: the API token is exchanged once at VCF Identity Broker for a bearer token, used for SDDC Manager and every vCenter (see [VCF single sign-on](#vcf-single-sign-on-vcf-91)) |
-| 1 | Token, domains and vCenters | SDDC Manager API: `POST /v1/tokens` (or the VCF SSO bearer token), `GET /v1/domains`, `GET /v1/vcenters` |
+| 0 | VCF SSO (optional, VCF 9.1+) | `-VcfApiToken`: the API token is exchanged once at VCF Identity Broker for a bearer token, used for VCF Operations and every vCenter (see [VCF single sign-on](#vcf-single-sign-on-vcf-91)) |
+| 1 | Domains and vCenters | `-SddcManager` (VCF 5.2 / 9.x): SDDC Manager API `POST /v1/tokens`, `GET /v1/domains`, `GET /v1/vcenters`. Or `-VcfOperations` (VCF 9.1, VCF SSO): VCF Operations API `GET /suite-api/api/adapters`, `GET /suite-api/api/integrations/vcf/<id>/domains` (raw answers kept in `ops-discovery\`); without a readable VCF integration, one entry per vCenter adapter |
 | 2 | Connect to the vCenter of each domain | `Connect-VIServer` with VCF SSO (`-VcfApiToken`), or with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
 | 3 | Collect | `Get-VdsNetworkMap.ps1` on the whole vCenter -> `<OutputFolder>\<domain>\<domain>-*.csv` |
 | 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
@@ -139,9 +139,12 @@ $cred = Get-Credential administrator@vsphere.local
 # vCenter only (no SDDC Manager): same folders, LLD and index
 .\Get-VcfNetworkMap.ps1 -VCenterServer vc01.example.local, vc02.example.local -VCenterCredential $ro
 
-# VCF 9.1 single sign-on: one API token for SDDC Manager and every vCenter, no other login
+# VCF 9.1 single sign-on: domains from VCF Operations, one API token for VCF Operations and every vCenter
 $token = Read-Host "VCF SSO API token" -AsSecureString
-.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
+.\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
+
+# SDDC Manager with its own account (not in VCF SSO), vCenters with the token
+.\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VcfApiToken $token
 
 # vCenter only mode with VCF SSO: PowerCLI finds the VCF SSO instance of each vCenter
 .\Get-VcfNetworkMap.ps1 -VCenterServer vc-mgmt-a.example.local, vc-wld01-a.example.local -VcfApiToken $token
@@ -156,10 +159,12 @@ $token = Read-Host "VCF SSO API token" -AsSecureString
 |---|---|---|
 | `-SddcManager` | required (or `-VCenterServer`) | SDDC Manager FQDN |
 | `-VCenterServer` | | vCenter only mode: one or more vCenter FQDNs, no SDDC Manager |
+| `-VcfOperations` | | VCF 9.1+: VCF Operations FQDN, source of the domains and vCenters instead of SDDC Manager |
+| `-OpsCredential` | prompt (when no `-VcfApiToken`) | VCF Operations local account |
 | `-SddcCredential` | prompt | SDDC Manager account |
 | `-VCenterCredential` | SDDC Manager credential (prompt in vCenter only mode) | vCenter account (read-only role is enough) |
-| `-VcfApiToken` | | VCF 9.1+ single sign-on: VCF SSO API token (SecureString), used for SDDC Manager and every vCenter. Credentials are only asked for a component that refuses it |
-| `-IdentityBroker` | | FQDN of the VCF Identity Broker. Required with `-VcfApiToken` and `-SddcManager` |
+| `-VcfApiToken` | | VCF 9.1+ single sign-on: VCF SSO API token (SecureString), used for VCF Operations and every vCenter. A vCenter credential is only asked for a vCenter that refuses it. Not accepted by SDDC Manager |
+| `-IdentityBroker` | | FQDN of the VCF Identity Broker. Required with `-VcfApiToken` and `-VcfOperations` |
 | `-IdentityBrokerTenant` | `CUSTOMER` | Tenant in the token URL `/acs/t/<tenant>/token` |
 | `-DomainName` | all domains | Workload domains to process (wildcards accepted) |
 | `-OutputFolder` | `.\VcfNetworkMap-<yyyyMMdd-HHmmss>` | Output folder, created if missing |
@@ -171,17 +176,18 @@ $token = Read-Host "VCF SSO API token" -AsSecureString
 
 ### VCF single sign-on (VCF 9.1+)
 
-From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF components. With an API token, the script logs in once for SDDC Manager and every vCenter:
+From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF components, **except SDDC Manager and ESX**. With an API token, the script logs in once for VCF Operations (inventory of the domains) and every vCenter:
 
 1. In the VCF console (VCF Operations > Fleet Management > Identity & Access, or the API Access page of a component), create an **API client** with a role that can read the inventory, then **Generate API Token** (valid 30 to 180 days). Keep it in a vault.
-2. Run with `-VcfApiToken` (SecureString) and `-IdentityBroker <FQDN>`. The script exchanges the token at `POST https://<IdentityBroker>/acs/t/<tenant>/token` (`grant_type=urn:custom:vcf:params:oauth:grant-type:api-token`) for a bearer token (valid 30 min by default), sends it to the SDDC Manager API, and logs in to each vCenter with `New-VcfOAuthSecurityContext` + `Connect-VIServer -VcfOAuthSecurityContext` (PowerCLI 9.1). Without `-IdentityBroker` (vCenter only mode), it uses `Connect-VIServer -VcfApiToken` and PowerCLI finds the VCF SSO instance.
-3. A component that refuses the token (workload domain with its own SSO, VCF 5.2 / 9.0) falls back to `-SddcCredential` / `-VCenterCredential`, or a prompt unless `-NoPrompt`.
+2. Run with `-VcfApiToken` (SecureString) and `-IdentityBroker <FQDN>`. The script exchanges the token at `POST https://<IdentityBroker>/acs/t/<tenant>/token` (`grant_type=urn:custom:vcf:params:oauth:grant-type:api-token`) for a bearer token (valid 30 min by default), sends it to the VCF Operations API (`-VcfOperations`), and logs in to each vCenter with `New-VcfOAuthSecurityContext` + `Connect-VIServer -VcfOAuthSecurityContext` (PowerCLI 9.1). Without `-IdentityBroker` (vCenter only mode), it uses `Connect-VIServer -VcfApiToken` and PowerCLI finds the VCF SSO instance.
+3. A vCenter that refuses the token (workload domain with its own SSO) falls back to `-VCenterCredential`, or a prompt unless `-NoPrompt`.
+4. SDDC Manager refuses the token: on VCF 9.1 use `-VcfOperations`; on VCF 5.2 / 9.0 keep `-SddcManager` with `-SddcCredential` (the token can still be used for the vCenters).
 
 ### Changelog (Get-VcfNetworkMap.ps1)
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.2.0 | 2026-12-17 | VCF 9.1 single sign-on: `-VcfApiToken`, `-IdentityBroker`, `-IdentityBrokerTenant`. One VCF SSO API token (VMware Identity Broker) for SDDC Manager and every vCenter, fallback to the credentials for a component that refuses it |
+| 1.2.0 | 2026-12-17 | VCF 9.1 single sign-on: `-VcfApiToken`, `-IdentityBroker`, `-IdentityBrokerTenant`. One VCF SSO API token (VMware Identity Broker) for VCF Operations and every vCenter, fallback to the credentials for a vCenter that refuses it. New `-VcfOperations` / `-OpsCredential` inventory source (VCF 9.1); SDDC Manager kept for VCF 5.2 / 9.0 (own credential) |
 | 1.1.1 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright in the index footer |
 | 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
 | 1.0.0 | 2026-12-16 | First version: SDDC Manager domains / vCenters (or `-VCenterServer` without SDDC Manager), collection per vCenter, LLD per cluster, index page |
