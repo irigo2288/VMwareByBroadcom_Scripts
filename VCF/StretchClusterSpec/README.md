@@ -2,10 +2,10 @@
 
 Interactive generator of the JSON spec used to **stretch a vSAN cluster** across two availability zones in **VMware Cloud Foundation 9.x**, for a management domain or a workload domain cluster.
 
-The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file to send to the SDDC Manager API.
+The engineer runs it on the management workstation, answers the questions (in English), and gets a `ClusterUpdateSpec` JSON file to send to the SDDC Manager API from **VCF Operations** (API Explorer). VCF 9.x only: VCF 5.x has no TEP-less clusters and no `overlayVtepSpec`.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.2.0 (see [Changelog](#changelog))
+- **Version:** 1.3.0 (see [Changelog](#changelog))
 - **Status:** first version. The JSON was checked against the VCF 9.0 API reference, but it has not yet been sent to a real SDDC Manager: see [Assumptions to check](#assumptions-to-check).
 
 ## What it does
@@ -13,7 +13,7 @@ The engineer runs it on the management workstation, answers the questions (in En
 - Asks the questions in 7 steps and **validates every answer**: IPv4, CIDR (network address, /8 to /30), FQDN, VLAN ID (0-4094), host ID (UUID), uniqueness of host IDs / FQDNs / vmnics, TEP ranges not overlapping and not containing the gateway. The script does **not** check that the gateway, the TEP ranges and the witness IP are inside their subnet: check this yourself before sending the JSON.
 - Warns when AZ1 and AZ2 do not have the same number of hosts, or when the TEP pool is too small (`hosts x active uplinks`).
 - Shows a summary and the JSON, then writes the file (UTF-8 without BOM).
-- **Does not connect** to SDDC Manager, vCenter or NSX: every value is typed by hand. Nothing is changed on the platform.
+- **Does not connect** to VCF Operations, SDDC Manager, vCenter or NSX: every value is typed by hand. Nothing is changed on the platform.
 
 | Step | Questions | JSON fields |
 |---|---|---|
@@ -39,7 +39,17 @@ Checks: each vmnic used once across all vDS, uplink names unique per vDS, NSX up
 ### With or without NSX overlay
 
 - **With overlay**: the JSON contains a `networkSpec` with an AZ2 network profile (`isDefault: false`), an uplink profile (transport VLAN + teaming) and a static TEP IP pool. Each AZ2 host gets `networkProfileName`.
-- **Without overlay** (VLAN-backed cluster): no `networkSpec` and no `networkProfileName`, only the `vmNics` mapping.
+- **Without overlay** (TEP-less cluster): no `networkProfileName` on the hosts, only the `vmNics` mapping, and a `networkSpec` that only says the AZ2 hosts get no TEP IP:
+
+  ```json
+  "networkSpec": {
+    "nsxClusterSpec": {
+      "overlayVtepSpec": { "vtepType": "NO_IP" }
+    }
+  }
+  ```
+
+  Without this block, the validation fails with `Cannot Stretch Tep Less Cluster With TEP Config`.
 
 ### Witness: management or vSAN interface
 
@@ -64,7 +74,7 @@ The witness appliance has a management interface (vmk0) and a dedicated vSAN / w
 .\New-VcfStretchClusterSpec.ps1 -WhatIf
 ```
 
-Before you start, get the AZ2 host IDs: `GET /v1/hosts?status=UNASSIGNED_USEABLE` (field `id`).
+Before you start, get the AZ2 host IDs in the VCF Operations API Explorer: `GET /v1/hosts?status=UNASSIGNED_USEABLE` (field `id`).
 
 ## Parameters
 
@@ -75,7 +85,7 @@ Before you start, get the AZ2 host IDs: `GET /v1/hosts?status=UNASSIGNED_USEABLE
 
 ## Sending the JSON
 
-In VCF Operations > Developer Center > APIs & SDKs > SDDC Manager API Explorer (or any REST client):
+In VCF 9.x the SDDC Manager API is used from **VCF Operations**: Developer Center > APIs & SDKs > API Explorer for SDDC Manager, then select the VCF instance that contains the cluster.
 
 1. `GET /v1/clusters`: note the `id` of the cluster.
 2. `POST /v1/clusters/{id}/validations` with the JSON as body. The result must be `SUCCEEDED`.
@@ -116,7 +126,6 @@ In VCF Operations > Developer Center > APIs & SDKs > SDDC Manager API Explorer (
 
 To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 
-- **Without overlay**: the script leaves out `networkSpec` and `networkProfileName`. The VCF 9.0 examples only show clusters with overlay.
 - **`witnessTrafficSharedWithVsanTraffic`**: understood as `true` = witness traffic uses the vSAN VMkernel of the data hosts, `false` = witness traffic separated from vSAN (VCF examples use `false`). The API reference only says "whether witness traffic is shared with vSAN traffic".
 - **`hostName`** is written as in the API schema (the docs example seems to write `hostname`).
 - **NSX on one vDS only**: when the cluster has several vDS, only one carries the NSX host switch.
@@ -130,6 +139,7 @@ To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 - [ClusterStretchSpec - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/data-structures/ClusterStretchSpec/)
 - [Update Cluster (PATCH /v1/clusters/{id}) - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/v1/clusters/id/patch/)
 - [Validate Cluster Update Spec (POST /v1/clusters/{id}/validations) - SDDC Manager API 9.0](https://developer.broadcom.com/xapis/sddc-manager-api/9.0/v1/clusters/id/validations/post/)
+- [Stretch a Cluster - VCF 9.1](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/building-your-private-cloud-infrastructure/stretching-clusters/stretch-a-cluster.html)
 - [Stretch a vSAN ESA or OSA Cluster Using the SDDC Manager API - VCF 9.0](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-0/building-your-private-cloud-infrastructure/stretching-clusters/stretch-a-cluster.html)
 - [KB 441228 - Stretching a vSAN cluster across two AZs with LACP (VCF 9.1)](https://knowledge.broadcom.com/external/article/441228/stretching-a-vsan-cluster-across-two-ava.html)
 
@@ -137,6 +147,7 @@ To confirm in a lab (a `POST /validations` call is enough, it changes nothing):
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.3.0 | 2026-12-17 | Without overlay (TEP-less cluster), the JSON now has `networkSpec.nsxClusterSpec.overlayVtepSpec.vtepType = NO_IP` (fixes `Cannot Stretch Tep Less Cluster With TEP Config`, checked on a customer platform). Next steps point to the API Explorer in VCF Operations |
 | 1.2.0 | 2026-12-17 | Removed `Test-IpInCidr` and the "IP inside the subnet" checks on the TEP gateway, TEP IP ranges and witness IP (the function was not found on some customer workstations). These IPs are still checked as IPv4 |
 | 1.1.1 | 2026-12-15 | Documentation: author, version and changelog added. No code change |
 | 1.1.0 | 2026-12-14 | Asks the number of vDS and uplinks per vDS; NSX uplink subsets and single-uplink teaming handled |

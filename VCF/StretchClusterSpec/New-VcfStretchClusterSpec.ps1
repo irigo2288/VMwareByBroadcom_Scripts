@@ -9,25 +9,27 @@
 
         { "clusterStretchSpec": { ... } }
 
-    The same file is used for the two SDDC Manager API calls:
+    The same file is used for the two API calls, sent from VCF Operations (VCF 9.x):
+    Developer Center > APIs & SDKs > SDDC Manager API Explorer, select the VCF instance.
         POST  /v1/clusters/{id}/validations   (validate, must return SUCCEEDED)
         PATCH /v1/clusters/{id}               (run the stretch)
 
-    The script does NOT connect to SDDC Manager, vCenter or NSX: every value is typed by hand.
-    The engineer sends the JSON (API Explorer in VCF Operations > Developer Center, or
-    any REST client).
+    The script does NOT connect to VCF Operations, SDDC Manager, vCenter or NSX: every
+    value is typed by hand.
 
     Covered cases:
       - Management domain or workload domain cluster
       - Cluster WITH NSX overlay (host TEP IP pool + uplink profile + network profile for AZ2)
-        or WITHOUT overlay (VLAN-backed only: no networkSpec in the JSON)
+        or WITHOUT overlay (TEP-less cluster: networkSpec only holds
+        nsxClusterSpec.overlayVtepSpec.vtepType = NO_IP)
       - vSAN witness appliance with vSAN traffic on its management interface (vmk0)
         or on its dedicated vSAN / witness interface (vmk1)
       - One or more vSphere Distributed Switches (same vmnic mapping on every AZ2 host)
       - NSX Edge cluster hosted on the cluster (isEdgeClusterConfiguredForMultiAZ)
 
     Built from the VCF 9.0 SDDC Manager API reference (ClusterStretchSpec, ClusterUpdateSpec)
-    and the VCF 9.0 procedure "Stretch a vSAN ESA or OSA Cluster Using the SDDC Manager API".
+    and the VCF 9.0 / 9.1 procedure "Stretch a Cluster" (techdocs.broadcom.com).
+    VCF 9.x only: VCF 5.x has no TEP-less clusters and no overlayVtepSpec.
     See the README for the sources and the assumptions still to be checked in a lab.
 
 .PARAMETER OutputPath
@@ -45,8 +47,13 @@
 
 .NOTES
     Author       : Valentin Collin (valentin@vcollin.com)
-    Version      : 1.2.0
+    Version      : 1.3.0
     Changelog:
+      1.3.0 (2026-12-17) - Without overlay (TEP-less cluster), the JSON now has
+                           networkSpec.nsxClusterSpec.overlayVtepSpec.vtepType = NO_IP: without
+                           it SDDC Manager answers "Cannot Stretch Tep Less Cluster With TEP
+                           Config" (checked on a customer platform). Next steps and hints now
+                           point to the API Explorer in VCF Operations.
       1.2.0 (2026-12-17) - Removed Test-IpInCidr and the "IP inside the subnet" checks on the
                            TEP gateway, TEP IP ranges and witness IP (the function was not found
                            on some customer workstations). These IPs are still checked as IPv4,
@@ -257,7 +264,7 @@ $vUuid = {
 #region --- Questions ---
 
 Write-Section 'VCF 9.x - vSAN stretched cluster JSON generator'
-Write-Hint 'This script only builds a JSON file. Nothing is sent to SDDC Manager.'
+Write-Hint 'This script only builds a JSON file. Nothing is sent to VCF Operations or SDDC Manager.'
 Write-Hint 'Have these ready: the AZ2 host IDs (GET /v1/hosts?status=UNASSIGNED_USEABLE),'
 Write-Hint 'the vSAN witness appliance details, and the AZ2 TEP / VLAN plan if NSX overlay is used.'
 Write-Hint 'Press Enter to accept the default value shown in [brackets].'
@@ -289,7 +296,7 @@ $useOverlay = Read-YesNo -Prompt 'Is NSX overlay (host TEPs) configured on this 
 if ($useOverlay) {
     Write-Hint 'Overlay: the JSON will contain an AZ2 network profile, uplink profile and TEP IP pool.'
 } else {
-    Write-Hint 'No overlay (VLAN-backed only): the JSON will contain no networkSpec.'
+    Write-Hint 'No overlay (TEP-less cluster): the JSON networkSpec only sets vtepType NO_IP.'
 }
 Write-Hint 'Answer yes if an NSX Edge cluster runs on this cluster (its overlay/uplink networks'
 Write-Hint 'must then be stretched between the AZs).'
@@ -336,7 +343,7 @@ for ($d = 1; $d -le $vdsCount; $d++) {
 
 # --- 4. AZ2 hosts -----------------------------------------------------------------------
 Write-Section '4/7 Hosts to add in availability zone 2'
-Write-Hint 'Host ID = "id" field of GET /v1/hosts?status=UNASSIGNED_USEABLE in SDDC Manager.'
+Write-Hint 'Host ID = "id" field of GET /v1/hosts?status=UNASSIGNED_USEABLE (VCF Operations API Explorer).'
 $az2Count = Read-Int -Prompt 'Number of AZ2 hosts' -Min 1 -Max 64 -Default "$az1Count"
 if ($az2Count -ne $az1Count) {
     Write-Warn "AZ1 has $az1Count hosts and AZ2 $az2Count. VCF requires the same number of hosts in each AZ."
@@ -548,7 +555,14 @@ $stretch.witnessTrafficSharedWithVsanTraffic = $wtsShared
 $stretch.isEdgeClusterConfiguredForMultiAZ = $edgeMultiAz
 $stretch.deployWithoutLicenseKeys = $noLicense
 
-if ($overlay) {
+if (-not $overlay) {
+    # TEP-less cluster (VCF 9.x): tell SDDC Manager that the AZ2 hosts get no TEP IP
+    $stretch.networkSpec = [ordered]@{
+        nsxClusterSpec = [ordered]@{
+            overlayVtepSpec = [ordered]@{ vtepType = 'NO_IP' }
+        }
+    }
+} else {
     $vdsToNsx = @()
     foreach ($m in $overlay.Map) { $vdsToNsx += [ordered]@{ vdsUplinkName = $m.VdsUplink; nsxUplinkName = $m.NsxUplink } }
     $poolRanges = @()
@@ -618,7 +632,7 @@ foreach ($vds in $vdsList) {
 if ($overlay) {
     Write-Host "  NSX overlay           : yes - TEP VLAN $($overlay.TransportVlan), pool $($overlay.PoolCidr) ($($overlay.PoolSize) IPs), $($overlay.Policy)"
 } else {
-    Write-Host '  NSX overlay           : no (no networkSpec)'
+    Write-Host '  NSX overlay           : no - TEP-less cluster (vtepType NO_IP)'
 }
 Write-Host "  Edge cluster multi-AZ : $edgeMultiAz"
 Write-Host "  Witness               : $wFqdn - $wIp ($wCidr) on $wIfLabel"
@@ -638,7 +652,8 @@ if ($PSCmdlet.ShouldProcess($OutputPath, 'Write stretch cluster JSON')) {
     Write-Host "JSON written to $full" -ForegroundColor Green
 }
 
-Write-Section 'Next steps (SDDC Manager API, VCF Operations > Developer Center > API Explorer)'
+Write-Section 'Next steps (VCF Operations > Developer Center > APIs & SDKs > SDDC Manager API Explorer)'
+Write-Host '  0. Select the VCF instance that contains the cluster'
 Write-Host '  1. GET  /v1/clusters                  -> note the "id" of the cluster'
 Write-Host '  2. POST /v1/clusters/{id}/validations -> body = this JSON, wait for SUCCEEDED'
 Write-Host '  3. PATCH /v1/clusters/{id}            -> body = this JSON'
