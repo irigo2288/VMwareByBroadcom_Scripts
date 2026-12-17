@@ -1,3 +1,70 @@
+# VCF network map: quick start
+
+Four scripts, one goal: **a network diagram of every cluster of a VCF instance** (or of a vCenter), built from what vCenter sees (vmnics, VDS, VMkernel adapters, CDP / LLDP neighbors). Read-only: nothing is changed anywhere.
+
+- **Author:** Valentin Collin (valentin@vcollin.com)
+- **In most cases you only run one script: `Get-VcfNetworkMap.ps1`.** It runs the three others for you.
+
+## 1. Prepare (once)
+
+```powershell
+# PowerCLI (VCF.PowerCLI 9.1+ is needed for VCF single sign-on)
+Install-Module VCF.PowerCLI -Scope CurrentUser -AllowClobber -SkipPublisherCheck
+
+# Get the scripts, keep the four .ps1 files together in one folder
+git clone https://github.com/vcollincom/VMwareByBroadcom_Scripts.git C:\Scripts\VCF
+cd C:\Scripts\VCF\vSphere\VdsNetworkMap
+Get-ChildItem *.ps1 | Unblock-File   # only if the files were downloaded as a zip
+```
+
+## 2. Run: pick your case
+
+| Your environment | Command |
+|---|---|
+| **VCF 9.1** with VCF single sign-on (one API token, no password) | `.\Get-VcfNetworkMap.ps1 -VcfOperations <ops-fqdn> -VcfApiToken $token -IdentityBroker <identity-broker-fqdn>` |
+| **VCF 5.2 / 9.0** (or VCF 9.1 without token) | `.\Get-VcfNetworkMap.ps1 -SddcManager <sddc-manager-fqdn>` |
+| **vSphere without VCF**, or a few vCenters only | `.\Get-VcfNetworkMap.ps1 -VCenterServer <vc1-fqdn>, <vc2-fqdn>` |
+
+Add `-SkipCertificateCheck` in a lab with self-signed certificates. Accounts are asked for when needed.
+
+**Token for VCF single sign-on (VCF 9.1):** in VCF Operations, *Fleet Management > Identity & Access > API Access > API Clients*: create a client with a role that can read the inventory, then *Generate API Token* and copy it (shown once, valid 30 to 180 days). The Identity Broker FQDN is shown on the same page (embedded mode: usually the management vCenter). Then:
+
+```powershell
+$token = Read-Host "VCF SSO API token" -AsSecureString
+.\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt.example.local
+```
+
+## 3. Open the result
+
+Everything goes to `.\VcfNetworkMap-<date>-<time>\`. Open **`index.html`** in a browser (works offline): it links
+
+- the **global overview** (every domain, cluster, switch and link) and one overview per domain,
+- the **LLD of each cluster** (hosts, vmnics, cables, VMkernel adapters, checks). Zoom with the mouse wheel, drag to move, pick the hosts to show in the *Hosts* bar,
+- the `.drawio` files (edit in draw.io, export to Visio / PDF / PNG) and the CSV files.
+
+## Common errors
+
+| Message | Fix |
+|---|---|
+| `The term '\Get-VcfNetworkMap.ps1' is not recognized` | Start with `.\` (dot backslash) and run it from the script folder |
+| `This PowerCLI has no VCF SSO support` | Install VCF.PowerCLI 9.1+ (step 1), open a new PowerShell window |
+| `Authenticode issuer ... is not matching` during `Install-Module` | Add `-SkipPublisherCheck` (old modules signed by VMware, new ones by Broadcom) |
+| `... cannot be loaded ... not digitally signed` | `Unblock-File` on the scripts, or `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
+| SDDC Manager refuses the token | Normal: SDDC Manager is not part of VCF SSO. On VCF 9.1 use `-VcfOperations` |
+| A vCenter login fails | The script asks for another account for that vCenter (or skips it with `-NoPrompt`) |
+| Empty or wrong domain list with `-VcfOperations` | Send the JSON files of `<output>\ops-discovery\` to the author |
+
+## Re-draw without collecting again
+
+```powershell
+.\New-VcfNetworkOverview.ps1 -InputPath .\VcfNetworkMap-20261216-112751     # overviews
+.\New-VdsLldDiagram.ps1 -InputPath .\VcfNetworkMap-20261216-112751\eunl1-w01  # LLD of one domain folder
+```
+
+The sections below describe each script in detail.
+
+---
+
 # Get-VdsNetworkMap.ps1
 
 Maps the host networking of the ESXi hosts managed by a vCenter: **vSphere Distributed Switches, uplinks, vmnics, port groups / VLANs and VMkernel adapters**, plus the **physical switch and port in front of each vmnic** as seen through **CDP or LLDP**. Everything is exported to CSV.
