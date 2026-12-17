@@ -203,8 +203,11 @@ function Connect-VCenter {
     param([string]$Name)
     if (-not $Credential) {
         # Console prompt, never the Windows login dialog (it can open behind the other windows)
-        $user = Read-Host "vCenter account for $Name (e.g. administrator@vsphere.local)"
-        if (-not $user) { throw "no account given" }
+        # A pasted command can end with a line break that answers the first question: ask again
+        $user = ""
+        for ($try = 1; $try -le 3 -and -not $user.Trim(); $try++) { $user = "$(Read-Host "vCenter account for $Name (e.g. administrator@vsphere.local)")" }
+        if (-not $user.Trim()) { throw "no account given" }
+        $user = $user.Trim()
         $pass = Read-Host "Password for $user" -AsSecureString
         $script:Credential = New-Object System.Management.Automation.PSCredential($user, $pass)
     }
