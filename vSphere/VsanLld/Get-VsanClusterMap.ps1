@@ -43,6 +43,10 @@
     FQDN or IP of the vCenter server. Not needed if already connected
     (the current default connection is then used).
 
+.PARAMETER Credential
+    vCenter account (read-only is enough). When not given and no session is open, the script
+    asks for it in the console (Get-Credential).
+
 .PARAMETER ClusterName
     Limit the scope to these clusters (wildcards accepted).
 
@@ -88,8 +92,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.0.0
+    Version : 1.0.1
     Changelog:
+      1.0.1 (2026-12-17) - -Credential, or the vCenter account is asked in the console (no login
+                           window with Connect-VIServer on PowerShell 7). -SkipCertificateCheck.
       1.0.0 (2026-12-17) - First version: vSAN cluster configuration, witness, hosts, disks
                            (ESA storage pool / OSA disk groups), vSAN network, capacity and
                            storage policies in use, CSV export.
@@ -105,6 +111,9 @@
 param(
     [Parameter(Mandatory = $false)]
     [string]$vCenterServer,
+
+    [Parameter(Mandatory = $false)]
+    [System.Management.Automation.PSCredential]$Credential,
 
     [Parameter(Mandatory = $false)]
     [string[]]$ClusterName,
@@ -186,6 +195,15 @@ function Get-PolicyProtection {
     return [PSCustomObject]@{ Text = $txt; Stretched = $false; Local = $txt }
 }
 
+# Connect-VIServer with -Credential, or with an account asked in the console
+# (Connect-VIServer shows no login window on PowerShell 7)
+function Connect-VCenter {
+    param([string]$Name)
+    if (-not $Credential) { $script:Credential = Get-Credential -Message "vCenter account for $Name (e.g. administrator@vsphere.local)" }
+    if (-not $Credential) { throw "no credential given" }
+    return Connect-VIServer -Server $Name -Credential $Credential -ErrorAction Stop
+}
+
 function Get-VsanApi {
     param([string]$Id)
     try { return Get-VsanView -Server $server -Id $Id -ErrorAction Stop } catch { Write-Log "vSAN API $Id not reachable: $($_.Exception.Message)" "WARN"; return $null }
@@ -205,7 +223,7 @@ if (-not $global:DefaultVIServer -or $global:DefaultVIServer.IsConnected -eq $fa
     }
     Write-Log "Connecting to vCenter: $vCenterServer"
     try {
-        $server = Connect-VIServer -Server $vCenterServer -ErrorAction Stop
+        $server = Connect-VCenter $vCenterServer
         Write-Log "Connected to $vCenterServer" "SUCCESS"
     } catch {
         Write-Log "Failed to connect to vCenter: $_" "ERROR"
@@ -216,7 +234,7 @@ if (-not $global:DefaultVIServer -or $global:DefaultVIServer.IsConnected -eq $fa
     if (-not $server) {
         Write-Log "Connecting to vCenter: $vCenterServer"
         try {
-            $server = Connect-VIServer -Server $vCenterServer -ErrorAction Stop
+            $server = Connect-VCenter $vCenterServer
             Write-Log "Connected to $vCenterServer" "SUCCESS"
         } catch {
             Write-Log "Failed to connect to vCenter: $_" "ERROR"

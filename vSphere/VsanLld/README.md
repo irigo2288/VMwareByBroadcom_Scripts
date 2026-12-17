@@ -51,7 +51,7 @@ One `<prefix>-<cluster>-vSAN-LLD.html` per cluster (offline, any browser) and th
 Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.0.0 (see [Changelog](#changelog-get-vsanclustermapps1))
+- **Version:** 1.0.1 (see [Changelog](#changelog-get-vsanclustermapps1))
 - **Requirements:** PowerCLI (VCF.PowerCLI or VMware.PowerCLI with VMware.VimAutomation.Storage), Windows PowerShell 5.1 or PowerShell 7+. Read-only vCenter account (plus *Profile-driven storage > View* for the policies).
 
 ## What it reads
@@ -85,6 +85,7 @@ Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 | Parameter | Default | Description |
 |---|---|---|
 | `-vCenterServer` | current connection | vCenter FQDN |
+| `-Credential` | asked in the console | vCenter account (read-only is enough) |
 | `-ClusterName` | every vSAN cluster | Clusters to read (wildcards accepted) |
 | `-OutputFolder` | `.` | Folder of the CSV files |
 | `-FilePrefix` | `VsanClusterMap-<yyyyMMdd-HHmmss>` | File name prefix |
@@ -112,6 +113,7 @@ Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.1 | 2026-12-17 | `-Credential`, or the vCenter account is asked in the console (Connect-VIServer shows no login window on PowerShell 7). `-SkipCertificateCheck` |
 | 1.0.0 | 2026-12-17 | First version: vSAN cluster configuration, witness, hosts, disks (ESA storage pool / OSA disk groups), vSAN network, capacity and storage policies in use, CSV export |
 
 ---
