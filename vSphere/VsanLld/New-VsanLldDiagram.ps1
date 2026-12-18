@@ -79,8 +79,12 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.2.0
+    Version : 1.2.1
     Changelog:
+      1.2.1 (2026-12-18) - Remote vSAN datastore clearly marked: teal banner with a dashed white
+                           border and a "REMOTE DATASTORE" badge, dashed disk area on the hosts.
+                           Two levels of tabs when run by Get-VcfNetworkMap: one tab per domain,
+                           then the clusters of the domain.
       1.2.0 (2026-12-18) - Remote vSAN datastores (HCI Mesh / datastore sharing): a compute-only
                            cluster gets its own view (hosts and vSAN network, no disk, banner of
                            the remote datastore with the capacity and features of the server
@@ -124,7 +128,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.2.0"
+$ScriptVersion = "1.2.1"
 
 #region --- Helper Functions ---
 
@@ -559,6 +563,7 @@ body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#0a2540;backgr
 header{background:#0a2540;color:#fff;padding:18px 24px 0}h1{font-weight:300;font-size:30px;margin:0 0 4px}header p{margin:0 0 8px;color:#c9e4f7;font-size:14px}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.tabs a{font:600 13px "Segoe UI",sans-serif;padding:5px 12px;border-radius:8px 8px 0 0;background:#1d3b5c;color:#c9e4f7;text-decoration:none}.tabs a[aria-current=page]{background:#e8eff6;color:#0a2540}
 .tabs small{display:block;font-weight:400;font-size:11px;opacity:.8}
+.dtabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.dtabs a{font:600 13.5px "Segoe UI",sans-serif;padding:5px 14px;border-radius:16px;background:#1d3b5c;color:#c9e4f7;text-decoration:none;border:1px solid #33577d}.dtabs a[aria-current=page]{background:#3b78c4;color:#fff;border-color:#3b78c4}.dtabs small{font-weight:400;font-size:11px;opacity:.85;margin-left:6px}
 .hp{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:10px 24px;background:#e8eff6;border-bottom:1px solid #d8e2ec;font-size:13.5px}
 .hp .seg{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap}.hp b{margin-right:4px}
 .hp button{font:600 13px "Segoe UI",sans-serif;min-height:30px;padding:0 11px;border-radius:15px;border:1px solid #9fb6cc;background:#fff;color:#0a2540;cursor:pointer}
@@ -577,7 +582,7 @@ table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;p
 .f{border-left:4px solid #d8e2ec;padding:2px 0 2px 12px;margin:6px 0}.f.warn{border-color:#ff5c8a}.f.ok{border-color:#19c98f}.f b{display:block}
 footer{color:#4b6178;font-size:12px;padding:0 24px 30px}svg text{font-family:"Segoe UI",system-ui,sans-serif}
 </style></head><body>
-<header><h1 id="ttl"></h1><p id="sub"></p><nav class="tabs" id="tabs"></nav></header>
+<header><h1 id="ttl"></h1><p id="sub"></p><nav class="dtabs" id="dtabs"></nav><nav class="tabs" id="tabs"></nav></header>
 <div class="hp" id="hp"></div>
 <div class="stage" id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="vSAN diagram"></svg><div class="zoom"><button data-z="out" title="Zoom out (-)" aria-label="Zoom out">&#8722;</button><span class="zp">100%</span><button data-z="in" title="Zoom in (+)" aria-label="Zoom in">+</button><button data-z="width" title="Fit to the window width">Width</button><button data-z="fit" title="Whole diagram (0)">Fit</button><button data-z="one" title="Actual size">1:1</button></div><div class="zhint">Wheel: zoom · drag: pan · double-click: zoom in (Shift: out)</div></div>
 <main><h2>Checks</h2><div id="finds"></div>
@@ -609,7 +614,7 @@ function hostCard(h,x,y,count,members){const w=300,bh=26+30*rows(h),ch=cardH(h),
  <text x="${x+12}" y="${y+22}" font-size="14" font-weight="700" fill="#0a2540">${esc(count>1?'Standard node ×'+count:h.name)}</text>${h.fd?`<text x="${x+w+12}" y="${y+22}" text-anchor="end" font-size="11.5" fill="#4b6178">FD ${esc(h.fd)}</text>`:''}`;
  o+=server(x+12,y+34,w-30,h.vendor,count);
  o+=`<text class="fit" data-w="${w}" x="${x+12}" y="${y+78}" font-size="11.5" fill="#0a2540"><tspan font-weight="700" fill="${h.vendor.c}">${esc(h.vendor.n)}</tspan> <tspan font-weight="700">${esc(h.model)}</tspan> · ESXi ${esc(h.esxi)}</text>`;
- o+=`<rect x="${x+12}" y="${y+88}" width="${w}" height="${bh}" rx="6" fill="#f3f6fa" stroke="#d8e2ec"/>`;
+ o+=M.co?`<rect x="${x+12}" y="${y+88}" width="${w}" height="${bh}" rx="6" fill="#e4f3f4" stroke="#1f7f86" stroke-width="2" stroke-dasharray="7 5"/>`:`<rect x="${x+12}" y="${y+88}" width="${w}" height="${bh}" rx="6" fill="#f3f6fa" stroke="#d8e2ec"/>`;
  if(M.co)o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">No local vSAN disk · compute only</text><text class="fit" data-w="${w-16}" x="${x+20}" y="${y+120}" font-size="11" fill="#4b6178">uses the remote vSAN datastore ${esc(M.ds)}</text>`;
  else if(dgs.length){o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">${dgs.length} disk group${dgs.length>1?'s':''} · ${esc(h.diskText)} capacity · ${fmt(h.raw)} raw</text>`;
   dgs.forEach((g,gi)=>{const yy=y+110+gi*30,cap=arr(g.cap),sh=Math.min(cap.length,MAXD-1);o+=`<text x="${x+20}" y="${yy+14}" font-size="10.5" font-weight="700" fill="#4b6178">${esc(g.n)}</text><g><title>cache ${g.cache} TB ${esc(g.cm)}</title>${disk(x+52,yy,1)}</g><path d="M${x+80} ${yy+2} V${yy+20}" stroke="#c9d4df"/>`;
@@ -652,7 +657,7 @@ function draw(){
  // datastore banner
  const v=arr(M.views).find(q=>q.k===st.p)||arr(M.views)[0],hasWi=v.use&&v.wt!=null;
  const usable=hasWi?v.wt:Math.max(0,(M.raw-M.reserve)*v.f),by=maxY+30,bw=W-40,wide=bw>=1300,c2=wide?bw*0.48:70,c3=wide?bw*0.72:380,dy=wide?0:220,bh=wide?240:400;
- let b=`<g data-k="cap"><rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#4a90d0"/><text x="70" y="${by+44}" font-size="24" font-weight="600" fill="#fff">${M.co?'Remote vSAN datastore':'vSAN datastore'}${M.ds?' · '+esc(M.ds):''}</text>`;
+ let b=`<g data-k="cap">${M.co?`<rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#1f7f86"/><rect x="28" y="${by+8}" width="${bw-16}" height="${bh-16}" rx="34" fill="none" stroke="#fff" stroke-width="4" stroke-dasharray="16 10"/><rect x="64" y="${by-15}" width="230" height="30" rx="15" fill="#fff" stroke="#1f7f86" stroke-width="3"/><text x="179" y="${by+5}" text-anchor="middle" font-size="13" font-weight="800" fill="#1f7f86" letter-spacing=".5">REMOTE DATASTORE</text>`:`<rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#4a90d0"/>`}<text x="70" y="${by+44}" font-size="24" font-weight="600" fill="#fff">${M.co?'Remote vSAN datastore':'vSAN datastore'}${M.ds?' · '+esc(M.ds):''}</text>`;
  if(M.co){const ol=M.owner?(M.ownerFile?`<a href="${esc(M.ownerFile)}.html"><tspan text-decoration="underline">${esc(M.owner)}</tspan></a>`:esc(M.owner)):'another vCenter (not collected)';
   b+=`<text x="70" y="${by+74}" font-size="16" fill="#fff">Served by cluster ${ol}${M.arch?' · '+esc(M.arch):''}${M.ownerMode?' · '+esc(M.ownerMode.toLowerCase()):''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">This cluster: compute only (vSAN client) · ${arr(M.hosts).length} hosts</text><text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#fff">No local vSAN disk: capacity and policies are the server cluster ones</text>`}
  else{b+=`<text x="70" y="${by+74}" font-size="16" fill="#fff">Type: ${esc(M.arch)} · ${esc(M.mode.toLowerCase())} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">Raw: ${fmt(M.raw)} · reserve ${fmt(M.reserve)} (estimate)</text>`;
@@ -680,7 +685,10 @@ function controls(){const b=(k,v,l)=>`<button data-${k}="${esc(v)}" aria-pressed
   (M.co?'':`<span class="seg"><b>Capacity view</b>${arr(M.views).map(q=>b('p',q.k,q.l+(q.use?' (in use)':''))).join('')}</span>`)+`<span class="seg"><b>Unit</b>${b('u','TB','TB')}${b('u','TiB','TiB')}</span><span class="seg"><b>Traffic</b>${b('t','vsan','vSAN')}${M.witness?b('t','wit','Witness'):''}${b('t','mgmt','Other')}</span>`}
 document.getElementById('ttl').textContent='vSAN LLD - '+M.id;
 document.getElementById('sub').textContent=`${M.co?'vSAN client of '+M.ds+(M.owner?' (cluster '+M.owner+')':''):'vSAN '+M.arch} · ${M.mode} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}${M.dc?' · datacenter '+M.dc:''} · vCenter ${M.vc} ${M.vcv||''} · ESXi ${M.esxi}${M.health?' · vSAN health '+M.health:''}`;
-document.getElementById('tabs').innerHTML=arr(NAV).map(n=>n.idx?`<a href="${esc(n.u)}">Index<small>every domain</small></a>`:`<a href="${esc(n.u||n.f+'.html')}"${n.f===M.file?' aria-current="page"':''}>${esc(n.id)}<small>${esc([n.g,n.a,n.m,n.h+' hosts',n.v].filter(Boolean).join(' · '))}</small></a>`).join('');
+{const nav=arr(NAV),cur=nav.find(n=>n.f===M.file)||{},doms=[];nav.forEach(n=>{if(n.g&&!doms.find(d=>d.g===n.g))doms.push({g:n.g,t:n.t,u:n.u,c:nav.filter(q=>q.g===n.g).length})});
+ const idx=nav.find(n=>n.idx);
+ if(idx||doms.length)document.getElementById('dtabs').innerHTML=(idx?`<a href="${esc(idx.u)}">Index</a>`:'')+doms.map(d=>`<a href="${esc(d.u)}"${d.g===cur.g?' aria-current="page"':''}>${esc(d.g)}<small>${esc([d.t,d.c+' cluster'+(d.c>1?'s':'')].filter(Boolean).join(' · '))}</small></a>`).join('');
+ document.getElementById('tabs').innerHTML=nav.filter(n=>!n.idx&&(!doms.length||n.g===cur.g)).map(n=>`<a href="${esc(n.u||n.f+'.html')}"${n.f===M.file?' aria-current="page"':''}>${esc(n.id)}<small>${esc([n.a,n.m,n.h+' hosts',n.v].filter(Boolean).join(' · '))}</small></a>`).join('')}
 document.getElementById('finds').innerHTML=arr(M.finds).map(f=>`<div class="f ${f.l}"><b>${esc(f.t)}</b>${esc(f.x)}</div>`).join('')||'<p>No check.</p>';
 document.getElementById('tb').innerHTML=arr(M.hosts).map(h=>`<tr><td>${esc(h.name)}</td><td>${esc(h.zone)}${h.fd&&h.fd!==h.zone?' / '+esc(h.fd):''}</td><td>${esc(h.vendor.n)}</td><td>${esc(h.model)}</td><td>${esc(h.serial)}</td><td>${esc(h.esxi)} ${esc(h.build)}</td><td>${arr(h.dg).length?arr(h.dg).map(g=>esc(g.n)+': cache '+g.cache+' TB + '+arr(g.cap).length+' × '+(arr(g.cap)[0]||0)+' TB').join('<br>'):esc(h.diskText)}${h.diskModels?'<br><small>'+esc(h.diskModels)+'</small>':''}</td><td>${h.raw} TB</td><td>${esc(h.vsan)}</td></tr>`).join('');
 document.getElementById('nt').innerHTML=arr(M.hosts).concat(M.witness?[]:[]).map(h=>arr(h.vmks).map(v=>`<tr><td>${esc(h.name)}</td><td>${esc(v.vmk)}</td><td>${esc(arr(v.svc).join(', '))}</td><td>${esc(v.ip)}</td><td>${esc(v.mtu)}</td><td>${esc(v.sw)} / ${esc(v.pg)}</td><td>${esc(arr(v.act).join(', '))} (${spd(v.spd)})</td><td>${esc(arr(v.sby).join(', '))}</td><td>${esc(Object.entries(v.nb||{}).map(e=>e[0]+': '+e[1]).join(' · '))}</td></tr>`).join('')).join('');
@@ -811,7 +819,7 @@ foreach ($m in $models) {
                 if ($hh.fd) { & $txt "FD $(ConvertTo-XmlText $hh.fd)" ($hx + 160) ($hy + 10) 152 18 "align=right;fontSize=11.5;fontColor=#4b6178;" }
                 & $serverCells ($hx + 12) ($hy + 34) 270 $hh.vendor $e.count
                 & $txt "<b><font color='$($hh.vendor.c)'>$(ConvertTo-XmlText $hh.vendor.n)</font> $(ConvertTo-XmlText $hh.model)</b> · ESXi $(ConvertTo-XmlText $hh.esxi)" ($hx + 12) ($hy + 66) 300 18 "fontSize=11;"
-                & $addCell "" "rounded=1;arcSize=6;fillColor=#f3f6fa;strokeColor=#d8e2ec;" ($hx + 12) ($hy + 88) 300 $bh
+                & $addCell "" $(if ($m.co) { "rounded=1;arcSize=6;fillColor=#e4f3f4;strokeColor=#1f7f86;strokeWidth=2;dashed=1;" } else { "rounded=1;arcSize=6;fillColor=#f3f6fa;strokeColor=#d8e2ec;" }) ($hx + 12) ($hy + 88) 300 $bh
                 if ($m.co) {
                     & $txt "<b>No local vSAN disk · compute only</b><br>uses the remote vSAN datastore $(ConvertTo-XmlText $m.ds)" ($hx + 20) ($hy + 91) 290 32 "fontSize=10.5;fontColor=#33506e;"
                 } elseif (@($hh.dg).Count) {
@@ -887,7 +895,13 @@ foreach ($m in $models) {
         if (@($m.clients).Count) { $polHtml += "<br><br><b><u>Also mounted by (compute only)</u></b><br>" + (@($m.clients | Select-Object -First 4 | ForEach-Object { "$(ConvertTo-XmlText $_.id)$(if ($_.h) { " · $($_.h) hosts" })" }) -join '<br>') }
         $wide = $bw -ge 1300
         $bh = if ($wide) { 240 } else { 400 }
-        & $addCell "" "rounded=1;arcSize=20;fillColor=#4a90d0;strokeColor=none;" 20 $by $bw $bh
+        if ($m.co) {
+            & $addCell "" "rounded=1;arcSize=20;fillColor=#1f7f86;strokeColor=none;" 20 $by $bw $bh
+            & $addCell "" "rounded=1;arcSize=18;fillColor=none;strokeColor=#ffffff;strokeWidth=4;dashed=1;dashPattern=4 3;" 28 ($by + 8) ($bw - 16) ($bh - 16)
+            & $addCell "<b>REMOTE DATASTORE</b>" "rounded=1;arcSize=50;fillColor=#ffffff;strokeColor=#1f7f86;strokeWidth=3;fontColor=#1f7f86;fontSize=13;html=1;" 64 ($by - 15) 230 30
+        } else {
+            & $addCell "" "rounded=1;arcSize=20;fillColor=#4a90d0;strokeColor=none;" 20 $by $bw $bh
+        }
         & $txt $left 70 ($by + 20) $(if ($wide) { $bw * 0.45 - 60 } else { $bw - 100 }) 160 "fontColor=#ffffff;fontSize=15;"
         if ($m.total) {
             $usedTb = $m.total - $m.free; $ratioU = [math]::Min(1.0, $usedTb / $m.total)

@@ -193,8 +193,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.5.0
+    Version : 1.5.1
     Changelog:
+      1.5.1 (2026-12-18) - vSAN tabs on two levels: one tab per domain (Index, management, VI
+                           domains in alphabetical order), then the clusters of the domain.
       1.5.0 (2026-12-18) - vSAN tabs on the index page and on every vSAN LLD page: Index first,
                            then the management domain, then the VI domains in alphabetical order.
                            Compute-only clusters that mount a remote vSAN datastore are drawn
@@ -757,17 +759,18 @@ $rel = {
 $isMgmt = { param($R) "$($R.Type)" -match 'MANAGEMENT' -or ("$($R.Type)" -eq 'vCenter' -and $R.Domain -match 'm01|mgmt|management') }
 $vsanTabs = @(foreach ($r in @($results | Sort-Object @{ Expression = { if (& $isMgmt $_) { 0 } else { 1 } } }, Domain)) {
     foreach ($v in @(@($r.Vsan) | Where-Object { $_.Html } | Sort-Object Cluster)) {
-        [ordered]@{ id = "$($v.Cluster)"; f = "$($v.File)"; g = $(if (& $isMgmt $r) { "Management" } else { "VI $($r.Domain)" }); a = "$($v.Architecture)"; m = "$($v.Mode)"; h = $v.Hosts; v = "$($v.Vendors)"; path = (& $rel $v.Html) }
+        [ordered]@{ id = "$($v.Cluster)"; f = "$($v.File)"; g = "$($r.Domain)"; t = $(if (& $isMgmt $r) { "Management" } else { "VI" }); a = "$($v.Architecture)"; m = "$($v.Mode)"; h = $v.Hosts; v = "$($v.Vendors)"; path = (& $rel $v.Html) }
     }
 })
 $vsanTabsHtml = ""
 if ($vsanTabs.Count) {
-    $vsanTabsHtml = "<nav class=`"tabs`"><a href=`"index.html`" aria-current=`"page`">Index<small>every domain</small></a>" + (($vsanTabs | ForEach-Object { "<a href=`"$(ConvertTo-HtmlText $_.path)`">$(ConvertTo-HtmlText $_.id)<small>$(ConvertTo-HtmlText ((@($_.g, $_.a, $_.m, "$($_.h) hosts", $_.v) | Where-Object { $_ }) -join ' · '))</small></a>" }) -join '') + "</nav>"
+    $domTabs = @($vsanTabs | Group-Object { $_.g } | Sort-Object { [array]::IndexOf(@($vsanTabs | ForEach-Object { $_.g }), $_.Name) })
+    $vsanTabsHtml = "<nav class=`"dtabs`"><a href=`"index.html`" aria-current=`"page`">Index</a>" + (($domTabs | ForEach-Object { $first = $_.Group[0]; "<a href=`"$(ConvertTo-HtmlText $first.path)`">$(ConvertTo-HtmlText $_.Name)<small>$(ConvertTo-HtmlText "$($first.t) · $($_.Count) cluster$(if ($_.Count -gt 1) { 's' })")</small></a>" }) -join '') + "</nav>"
     foreach ($tab in $vsanTabs) {
         $page = Join-Path $OutputFolder $tab.path
         if (-not (Test-Path $page)) { continue }
         $up = '../' * @($tab.path -split '/').Count; $up = $up.Substring(3)
-        $nav = @([ordered]@{ idx = $true; u = "${up}index.html" }) + @($vsanTabs | ForEach-Object { [ordered]@{ id = $_.id; f = $_.f; g = $_.g; a = $_.a; m = $_.m; h = $_.h; v = $_.v; u = "$up$($_.path)" } })
+        $nav = @([ordered]@{ idx = $true; u = "${up}index.html" }) + @($vsanTabs | ForEach-Object { [ordered]@{ id = $_.id; f = $_.f; g = $_.g; t = $_.t; a = $_.a; m = $_.m; h = $_.h; v = $_.v; u = "$up$($_.path)" } })
         $navJson = (ConvertTo-Json -InputObject @($nav) -Depth 4 -Compress) -replace '</', '<\/'
         $html = [System.IO.File]::ReadAllText($page)
         $html = [regex]::Replace($html, '/\*NAV\*/.*?/\*NAV\*/', [System.Text.RegularExpressions.MatchEvaluator] { param($mm) "/*NAV*/$navJson/*NAV*/" })
@@ -827,6 +830,7 @@ header{background:#0a2540;color:#fff;padding:22px 28px}h1{font-weight:300;font-s
 main{padding:10px 28px 40px;max-width:1200px}section{margin:26px 0}h3{font-size:16px;margin:16px 0 4px}h2{font-size:22px;margin:0 0 2px}h2 small{font-size:13px;color:#4b6178;font-weight:400}
 p{margin:0 0 10px;color:#4b6178}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #d8e2ec;vertical-align:top}th{color:#4b6178;font-weight:600}
 a{color:#0b62c4}.w{color:#c0264f;font-weight:600}
+.dtabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.dtabs a{font:600 13.5px "Segoe UI",sans-serif;padding:5px 14px;border-radius:16px;background:#1d3b5c;color:#c9e4f7;text-decoration:none;border:1px solid #33577d}.dtabs a[aria-current=page]{background:#3b78c4;color:#fff;border-color:#3b78c4}.dtabs small{display:inline;font-weight:400;font-size:11px;opacity:.85;margin-left:6px;color:inherit}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 -22px}.tabs a{font:600 13px "Segoe UI",sans-serif;padding:5px 12px;border-radius:8px 8px 0 0;background:#1d3b5c;color:#c9e4f7;text-decoration:none}.tabs a[aria-current=page]{background:#fff;color:#0a2540}.tabs small{display:block;font-weight:400;font-size:11px;opacity:.8;color:inherit}.ok{color:#178a5a}small{display:block;color:#4b6178}
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>

@@ -30,7 +30,7 @@ Lab with a self-signed certificate: add `-SkipCertificateCheck`. VCF 9.1 with a 
 
 One `<prefix>-<cluster>-vSAN-LLD.html` per cluster (offline, any browser) and the same drawing as `.drawio`.
 
-- **Tabs** at the top: the other clusters of the same run. Run through `Get-VcfNetworkMap.ps1`: **Index** first, then the clusters of the **management domain**, then the **VI domains** in alphabetical order (the same tabs are on `index.html`).
+- **Tabs** at the top: the other clusters of the same run. Run through `Get-VcfNetworkMap.ps1`: two rows of tabs, first **Index** and one tab per domain (management first, then the VI domains in alphabetical order), then the clusters of the chosen domain. The domain tabs are also on `index.html`.
 - **Filters**: hosts (*Standard nodes* groups identical hosts as "Standard node xN", *Every host*, or the first N per site), site / fault domain, **capacity view** (policies in use first, then RAID-1, RAID-5, RAID-6; all "stretched + local RAID" on a stretched cluster), unit **TB / TiB**, traffic highlight.
 - Zoom with the mouse wheel, drag to move. Hover a host, a disk group or a network block for details.
 - Below the drawing: the **checks**, the hosts and disks table, the network per host.
@@ -132,7 +132,7 @@ Capacity thresholds: `WarningThresholdGB` and `ErrorThresholdGB` are the values 
 Draws the vSAN LLD of each cluster from the CSV files, offline: one interactive HTML page and one draw.io file per cluster.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.2.0 (see [Changelog](#changelog-new-vsanllddiagramps1))
+- **Version:** 1.2.1 (see [Changelog](#changelog-new-vsanllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no connection.
 
 ## What it draws
@@ -147,7 +147,7 @@ Draws the vSAN LLD of each cluster from the CSV files, offline: one interactive 
 
 Capacity views: the policies in use come first (with the vCenter what-if capacity when collected), then RAID-1, RAID-5 and RAID-6 (stretched: site mirroring + local RAID). A view that is not possible says why (RAID-6 needs 6 hosts, 2-node is RAID-1 only...). Estimate: usable = (raw - reserve) × protection factor, reserve = 10 % operations reserve + one host (host rebuild reserve, from 4 hosts; one host per site when stretched). Factors: RAID-1 FTT1 = 1/2, ESA RAID-5 = 4/5 from 6 hosts (2/3 with 3 to 5 hosts), OSA RAID-5 = 3/4, RAID-6 = 2/3, stretched = × 1/2.
 
-**Compute-only cluster** (it mounts the vSAN datastore of another cluster, vSAN HCI Mesh / datastore sharing): own view with its hosts ("No local vSAN disk") and vSAN network, and a **Remote vSAN datastore** banner with the server cluster (link to its LLD), its usage bar, thresholds and features. Check: same vSAN MTU as the server cluster. The server cluster view lists the clusters that mount its datastore ("Also mounted by").
+**Compute-only cluster** (it mounts the vSAN datastore of another cluster, vSAN HCI Mesh / datastore sharing): own view with its hosts ("No local vSAN disk") and vSAN network, and a **Remote vSAN datastore** banner (teal, dashed white border, "REMOTE DATASTORE" badge, dashed disk area on the hosts) with the server cluster (link to its LLD), its usage bar, thresholds and features. Check: same vSAN MTU as the server cluster. The server cluster view lists the clusters that mount its datastore ("Also mounted by").
 
 Checks: host count, disk count and size per host, server models, ESXi builds, hosts not connected, missing vSAN vmk, vSAN MTU, vSAN bandwidth (ESA 25G+, OSA all-flash 10G+), vSAN on a single uplink, sites balanced, witness found, datastore usage against the vSAN warning / error thresholds (70 % / 90 % when not collected), and every vSAN health test in yellow or red ("vSAN health: <test>"). The overall vSAN health is shown in the subtitle.
 
@@ -181,6 +181,7 @@ The draw.io file holds the default view (standard nodes, every site, first capac
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.1 | 2026-12-18 | Remote vSAN datastore clearly marked (teal banner, dashed border, "REMOTE DATASTORE" badge, dashed disk area). Two levels of tabs with Get-VcfNetworkMap 1.5.1: domains, then clusters |
 | 1.2.0 | 2026-12-18 | Compute-only clusters that mount a remote vSAN datastore (view, banner, MTU check) and "Also mounted by" on the server cluster. Tabs sorted by name, regrouped by Get-VcfNetworkMap 1.5.0 (Index, management, VI domains) |
 | 1.1.0 | 2026-12-17 | Readable switches (one box per switch, short name). Datastore usage as a bar with total, used and free, and the vSAN warning / error thresholds. vSAN health warnings in the checks. Fix: usage percentage shown as 0 % in draw.io |
 | 1.0.1 | 2026-12-17 | Fix: "No cluster to draw" on Windows PowerShell 5.1 when the reports hold one vSAN cluster |
