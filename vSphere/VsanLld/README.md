@@ -22,6 +22,7 @@ cd C:\Scripts\VCF\vSphere\VsanLld
 | One cluster | add `-ClusterName wld01-cl01` to `Get-VsanClusterMap.ps1` |
 | Large cluster, faster collection | add `-NoPolicyScan` (no storage policy per VM) |
 | Whole VCF instance | `..\VdsNetworkMap\Get-VcfNetworkMap.ps1 ...` (see its quick start) |
+| VCF 9.1, vSAN only, through VCF Operations | `$token = Read-Host "VCF SSO API token" -AsSecureString` then `..\VdsNetworkMap\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt.example.local -VsanOnly -OutputFolder C:\Reports\vsan` (every domain, one token, no network map, open `C:\Reports\vsan\index.html`) |
 
 Lab with a self-signed certificate: add `-SkipCertificateCheck`. VCF 9.1 with a VCF SSO token: connect first with `Connect-VIServer vc01.example.local -VcfApiToken $token`, then run `Get-VsanClusterMap.ps1` without `-vCenterServer`.
 

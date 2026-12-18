@@ -204,7 +204,7 @@ To check in a lab before relying on the report:
 Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.3.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.4.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
 - **Requirements:** PowerCLI (VCF.PowerCLI 9.1+ for VCF SSO), Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
@@ -239,6 +239,9 @@ $cred = Get-Credential administrator@vsphere.local
 $token = Read-Host "VCF SSO API token" -AsSecureString
 .\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local
 
+# Same, vSAN LLD only (no network map)
+.\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local -VsanOnly -OutputFolder C:\Reports\vsan
+
 # SDDC Manager with its own account (not in VCF SSO), vCenters with the token
 .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VcfApiToken $token
 
@@ -268,6 +271,7 @@ $token = Read-Host "VCF SSO API token" -AsSecureString
 | `-MaxHostsPerSite` | 4 | Passed to New-VdsLldDiagram.ps1 |
 | `-NoDiagram` | off | CSV reports only: no LLD, no overview |
 | `-NoVsan` | off | No vSAN LLD (also skipped when the VsanLld scripts are not found) |
+| `-VsanOnly` | off | vSAN LLD only: no network collection, LLD or overview. Works with every source (`-VcfOperations`, `-SddcManager`, `-VCenterServer`) and login mode |
 | `-NoPrompt` | off | Never ask for a credential; a vCenter whose login fails is skipped |
 | `-SkipCertificateCheck` | off | Accept untrusted certificates (SDDC Manager API and vCenter), lab use |
 
@@ -284,6 +288,7 @@ From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF comp
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.4.0 | 2026-12-18 | `-VsanOnly`: vSAN LLD only (for example through VCF Operations with one VCF SSO token), no network map |
 | 1.3.0 | 2026-12-17 | vSAN LLD per vSAN cluster (Get-VsanClusterMap.ps1 + New-VsanLldDiagram.ps1 from `..\VsanLld`), vSAN links and warnings in `index.html`, `-NoVsan` |
 | 1.2.0 | 2026-12-17 | VCF 9.1 single sign-on: `-VcfApiToken`, `-IdentityBroker`, `-IdentityBrokerTenant`. One VCF SSO API token (VMware Identity Broker) for VCF Operations and every vCenter, fallback to the credentials for a vCenter that refuses it. New `-VcfOperations` / `-OpsCredential` inventory source (VCF 9.1); SDDC Manager kept for VCF 5.2 / 9.0 (own credential) |
 | 1.1.1 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright in the index footer |

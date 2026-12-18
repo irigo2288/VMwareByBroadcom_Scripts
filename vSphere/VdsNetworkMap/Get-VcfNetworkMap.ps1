@@ -129,6 +129,12 @@
     Skip the vSAN LLD (Get-VsanClusterMap.ps1 / New-VsanLldDiagram.ps1). The vSAN part is
     also skipped when those scripts are not found in ..\VsanLld (or next to this script).
 
+.PARAMETER VsanOnly
+    vSAN LLD only: no network collection, no network LLD and no network overview. Same
+    sources and logins as the full run (-VcfOperations, -SddcManager or -VCenterServer, VCF SSO
+    token or credentials). Needs Get-VsanClusterMap.ps1 and New-VsanLldDiagram.ps1 in
+    ..\VsanLld (or next to this script).
+
 .PARAMETER NoPrompt
     Never ask for a credential: a vCenter whose login fails is skipped (scheduled tasks).
 
@@ -164,6 +170,13 @@
     VCF Operations and every vCenter, no other login.
 
 .EXAMPLE
+    $token = Read-Host "VCF SSO API token" -AsSecureString
+    .\Get-VcfNetworkMap.ps1 -VcfOperations ops.example.local -VcfApiToken $token -IdentityBroker vc-mgmt-a.example.local -VsanOnly -OutputFolder C:\Reports\vsan
+
+    vSAN LLD only, through VCF Operations: every vSAN cluster of every workload domain, one
+    API token, no network map.
+
+.EXAMPLE
     .\Get-VcfNetworkMap.ps1 -SddcManager sddc-manager.example.local -SddcCredential $sddc -VcfApiToken $token
 
     SDDC Manager with its own account, vCenters with the VCF SSO token.
@@ -180,8 +193,10 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.3.0
+    Version : 1.4.0
     Changelog:
+      1.4.0 (2026-12-18) - -VsanOnly: vSAN LLD only (no network collection or diagrams), with
+                           every source (VCF Operations, SDDC Manager, vCenter) and login mode.
       1.3.0 (2026-12-17) - vSAN LLD per vSAN cluster (Get-VsanClusterMap.ps1 + New-VsanLldDiagram.ps1
                            from ..\VsanLld), vSAN links and warnings in index.html, -NoVsan.
       1.2.0 (2026-12-17) - VCF 9.1 single sign-on: -VcfApiToken, -IdentityBroker and
@@ -262,6 +277,9 @@ param(
 
     [Parameter(Mandatory = $false)]
     [switch]$NoVsan,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$VsanOnly,
 
     [Parameter(Mandatory = $false)]
     [switch]$NoPrompt,
@@ -397,7 +415,11 @@ if (-not $NoVsan) {
     }
     if (-not $vsanCollector) { Write-Log "vSAN scripts (Get-VsanClusterMap.ps1, New-VsanLldDiagram.ps1) not found in ..\VsanLld: no vSAN LLD." "WARN" }
 }
-foreach ($s in @($collector) + $(if (-not $NoDiagram) { @($drawer, $overviewScript) } else { @() })) {
+if ($VsanOnly -and ($NoVsan -or -not $vsanCollector)) {
+    Write-Log "-VsanOnly needs the vSAN scripts (..\VsanLld\Get-VsanClusterMap.ps1 and New-VsanLldDiagram.ps1) and cannot be used with -NoVsan." "ERROR"
+    exit 1
+}
+foreach ($s in $(if ($VsanOnly) { @() } else { @($collector) + $(if (-not $NoDiagram) { @($drawer, $overviewScript) } else { @() }) })) {
     if (-not (Test-Path -Path $s -PathType Leaf)) {
         Write-Log "Script not found next to this one: $s" "ERROR"
         exit 1
@@ -643,8 +665,11 @@ foreach ($t in $targets) {
 
     try {
         if (-not (Test-Path $domFolder)) { New-Item -ItemType Directory -Path $domFolder -Force | Out-Null }
-        & $collector -vCenterServer $t.VCenter -OutputFolder $domFolder -FilePrefix $safe
         $prefix = Join-Path $domFolder $safe
+        if ($VsanOnly) {
+            $entry.Status = "vSAN only (no network map)"
+        } else {
+        & $collector -vCenterServer $t.VCenter -OutputFolder $domFolder -FilePrefix $safe
         if (-not (Test-Path "$prefix-Uplinks.csv")) {
             $entry.Status = "no network data collected"
             Write-Log "$($t.VCenter): no Uplinks report written." "ERROR"
@@ -660,6 +685,7 @@ foreach ($t in $targets) {
             if ($NoSiteAutoDetect) { $lld.NoSiteAutoDetect = $true }
             $entry.Clusters = @(& $drawer @lld)
             $entry.Status = "collected, $($entry.Clusters.Count) cluster diagram(s)"
+        }
         }
 
         # vSAN LLD (own try: a vSAN error must not hide the network result)
@@ -752,7 +778,7 @@ $rows = foreach ($r in $results) {
     } elseif ($r.VsanStatus) {
         $vsanBlock = "<h3>vSAN</h3><p>$(ConvertTo-HtmlText $r.VsanStatus)</p>"
     }
-    "<section><h2>$(ConvertTo-HtmlText $r.Domain) <small>$(ConvertTo-HtmlText $r.Type)</small></h2><p>vCenter $(ConvertTo-HtmlText $r.VCenter) $(ConvertTo-HtmlText $r.Version) · $(ConvertTo-HtmlText $r.Status)$csv</p><table><thead><tr><th>Cluster</th><th>Hosts</th><th>Sites</th><th>Checks</th><th>LLD</th></tr></thead><tbody>$clusterRows</tbody></table>$vsanBlock</section>"
+    "<section><h2>$(ConvertTo-HtmlText $r.Domain) <small>$(ConvertTo-HtmlText $r.Type)</small></h2><p>vCenter $(ConvertTo-HtmlText $r.VCenter) $(ConvertTo-HtmlText $r.Version) · $(ConvertTo-HtmlText $r.Status)$csv</p>$(if (-not $VsanOnly) { "<table><thead><tr><th>Cluster</th><th>Hosts</th><th>Sites</th><th>Checks</th><th>LLD</th></tr></thead><tbody>$clusterRows</tbody></table>" })$vsanBlock</section>"
 }
 $globalBlock = ""
 if ($globalOverview) {
@@ -764,10 +790,11 @@ if ($globalOverview) {
 }
 $sourceName = if ($sddcMode) { $SddcManager } elseif ($opsMode) { $VcfOperations } else { $VCenterServer -join ', ' }
 $sourceText = if ($sddcMode) { "SDDC Manager $SddcManager" } elseif ($opsMode) { "VCF Operations $VcfOperations" } else { "vCenter $($VCenterServer -join ', ')" }
+$mapTitle = if ($VsanOnly) { "VCF vSAN map" } else { "VCF network map" }
 $index = @"
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VCF network map - $(ConvertTo-HtmlText $sourceName)</title>
+<title>$mapTitle - $(ConvertTo-HtmlText $sourceName)</title>
 <style>
 body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#0a2540;background:#fff}
 header{background:#0a2540;color:#fff;padding:22px 28px}h1{font-weight:300;font-size:32px;margin:0 0 4px}header p{margin:0;color:#c9e4f7}
@@ -776,7 +803,7 @@ p{margin:0 0 10px;color:#4b6178}table{border-collapse:collapse;width:100%}th,td{
 a{color:#0b62c4}.w{color:#c0264f;font-weight:600}.ok{color:#178a5a}small{display:block;color:#4b6178}
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
-<header><h1>VCF network map</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode -or $opsMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
+<header><h1>$mapTitle</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode -or $opsMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p></header>
 <main>$globalBlock$($rows -join "`n")</main>
 <footer>Get-VcfNetworkMap $ScriptVersion · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · &copy; $((Get-Date).Year) Valentin Collin</footer>
 </body></html>
@@ -790,7 +817,7 @@ $indexPath = Join-Path $OutputFolder "index.html"
 
 Write-Log "===== SUMMARY =====" "SUCCESS"
 foreach ($r in $results) {
-    $lvl = if ($r.Status -like "collected*") { "SUCCESS" } else { "ERROR" }
+    $lvl = if ($r.Status -like "collected*" -or ($VsanOnly -and $r.Status -like "vSAN only*" -and $r.VsanStatus -match 'vSAN cluster\(s\)|^collected')) { "SUCCESS" } else { "ERROR" }
     $warn = (@($r.Clusters) | Measure-Object -Property Warnings -Sum).Sum
     Write-Log "$($r.Domain) ($($r.VCenter)): $($r.Status)$(if ($warn) { ", $warn warning(s)" })$(if ($r.VsanStatus) { " · vSAN: $($r.VsanStatus)" })" $lvl
 }
