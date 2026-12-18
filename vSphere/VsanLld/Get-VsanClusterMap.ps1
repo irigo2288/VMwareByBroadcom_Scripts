@@ -14,7 +14,10 @@
     "list" commands, SPBM). It changes nothing on vCenter or on the hosts.
 
     Scope: every vSAN cluster of the vCenter (default) or the clusters given with
-    -ClusterName. Clusters without vSAN are skipped (many platforms have none).
+    -ClusterName. Clusters without vSAN are skipped (many platforms have none), except the
+    compute-only clusters that mount the vSAN datastore of another cluster (vSAN HCI Mesh /
+    datastore sharing): they are collected with Mode "Compute only" (hosts and vSAN network,
+    no disk), and the RemoteDatastores / RemoteClients columns link client and server.
 
     For every vSAN cluster:
       1. Cluster configuration (vSAN management API, VsanClusterGetConfig): ESA or OSA,
@@ -95,8 +98,13 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-18) - Remote vSAN datastores (HCI Mesh / datastore sharing): compute-only
+                           clusters that mount the vSAN datastore of another cluster are collected
+                           (Mode "Compute only"), new RemoteDatastores ("datastore@server cluster")
+                           and RemoteClients columns. The local vSAN datastore of a cluster is
+                           now found by its vSAN UUID (a cluster can also mount remote ones).
       1.1.0 (2026-12-17) - vSAN capacity thresholds (warning / error of the vSAN capacity view:
                            WarningThresholdGB, ErrorThresholdGB, CustomThreshold columns) and
                            last cached vSAN health results (OverallHealth column, VsanHealth.csv).
@@ -281,7 +289,30 @@ try {
     exit 1
 }
 $clusters = @($clusters | Sort-Object Name -Unique)
-$vsanClusters = @($clusters | Where-Object { $_.ExtensionData.ConfigurationEx.VsanConfigInfo.Enabled })
+
+# vSAN datastores per cluster: local (URL holds the cluster vSAN UUID) or remote (HCI Mesh /
+# datastore sharing: the vSAN datastore of another cluster, mounted by this one)
+$uuidOf = { param($Cl) ("$($Cl.ExtensionData.ConfigurationEx.VsanConfigInfo.DefaultConfig.Uuid)" -replace '-', '').ToLower() }
+$dsUuidOf = { param($Ds) if ("$($Ds.ExtensionData.Summary.Url)" -match 'vsan:([0-9a-fA-F-]+)') { ($Matches[1] -replace '-', '').ToLower() } else { "" } }
+$ownerByUuid = @{}
+foreach ($x in @(Get-Cluster -Server $server -ErrorAction SilentlyContinue)) { $u = & $uuidOf $x; if ($u) { $ownerByUuid[$u] = $x.Name } }
+$dsByCluster = @{}
+foreach ($cl in $clusters) {
+    $own = & $uuidOf $cl
+    $all = @(Get-Datastore -Server $server -RelatedObject $cl -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'vsan' })
+    $local = $null; $remote = @()
+    foreach ($ds in $all) {
+        $du = & $dsUuidOf $ds
+        if ($own -and $du -eq $own) { $local = $ds }
+        elseif ($du -and $ownerByUuid.ContainsKey($du) -and $ownerByUuid[$du] -ne $cl.Name) { $remote += [PSCustomObject]@{ Ds = $ds; Owner = $ownerByUuid[$du] } }
+        elseif (-not $du -and -not $local -and $cl.ExtensionData.ConfigurationEx.VsanConfigInfo.Enabled) { $local = $ds }
+        else { $remote += [PSCustomObject]@{ Ds = $ds; Owner = "" } }
+    }
+    # Older builds: no UUID in the URL, one vSAN datastore on a vSAN cluster = its own
+    if (-not $local -and $cl.ExtensionData.ConfigurationEx.VsanConfigInfo.Enabled -and $remote.Count -eq 1 -and -not $remote[0].Owner -and -not $own) { $local = $remote[0].Ds; $remote = @() }
+    $dsByCluster[$cl.Name] = [PSCustomObject]@{ Local = $local; Remote = @($remote) }
+}
+$vsanClusters = @($clusters | Where-Object { $_.ExtensionData.ConfigurationEx.VsanConfigInfo.Enabled -or @($dsByCluster[$_.Name].Remote).Count })
 $noVsan = $clusters.Count - $vsanClusters.Count
 if ($noVsan -gt 0) { Write-Log "$noVsan cluster(s) without vSAN skipped." "INFO" }
 if ($vsanClusters.Count -eq 0) {
@@ -348,16 +379,21 @@ foreach ($cl in $vsanClusters) {
     }
     $witnesses = @($witnesses | Where-Object { $_ })
     $clHosts = @(Get-VMHost -Server $server -Location $cl | Sort-Object Name)
-    $mode = if ($maxCfg -and (Get-Prop $maxCfg @('Enabled'))) { "Storage cluster" }
+    $vsanDs = $dsByCluster[$cl.Name].Local
+    $remoteDs = @($dsByCluster[$cl.Name].Remote)
+    $computeOnly = (-not $vsanDs) -and $remoteDs.Count -gt 0
+    foreach ($rd in $remoteDs) { Write-Log "$($cl.Name): mounts the remote vSAN datastore $($rd.Ds.Name) of $(if ($rd.Owner) { "cluster $($rd.Owner)" } else { 'a cluster of another vCenter (or out of scope)' })" }
+    $mode = if ($computeOnly) { "Compute only" }
+            elseif ($maxCfg -and (Get-Prop $maxCfg @('Enabled'))) { "Storage cluster" }
             elseif ($witnesses.Count -and $clHosts.Count -le 2) { "2-node" }
             elseif ($witnesses.Count) { "Stretched" }
             else { "Standard" }
     $preferredFd = if ($witnesses.Count) { "$(Get-Prop $witnesses[0] @('PreferredFdName'))" } else { "" }
-    Write-Log "$($cl.Name): vSAN $(if ($esa) { 'ESA' } else { 'OSA' }), $mode, $($clHosts.Count) host(s)"
+    Write-Log "$($cl.Name): vSAN $(if ($computeOnly) { 'client' } elseif ($esa) { 'ESA' } else { 'OSA' }), $mode, $($clHosts.Count) host(s)"
 
     # --- 6. Capacity (policies come later, the what-if needs them) ---
     $space = $null
-    if ($spaceSystem) {
+    if ($spaceSystem -and -not $computeOnly) {
         try { $space = $spaceSystem.VsanQuerySpaceUsage($clMoRef, $null, $false) } catch { Write-Log "$($cl.Name): VsanQuerySpaceUsage failed: $($_.Exception.Message)" "WARN" }
     }
     $ratio = Get-Prop $space @('SpaceEfficiencyRatio')
@@ -398,7 +434,6 @@ foreach ($cl in $vsanClusters) {
             Write-Log "$($cl.Name): vSAN health summary not read: $($_.Exception.Message)" "WARN"
         }
     }
-    $vsanDs = Get-Datastore -Server $server -RelatedObject $cl -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'vsan' } | Select-Object -First 1
 
     # --- 3, 4, 5. Hosts, disks, network ---
     $allHosts = @($clHosts | ForEach-Object { [PSCustomObject]@{ VMHost = $_; Role = "Data" } })
@@ -471,7 +506,7 @@ foreach ($cl in $vsanClusters) {
                 & $addDisk $m.Ssd "Cache" "DG$g"
                 foreach ($d in @($m.NonSsd)) { & $addDisk $d "Capacity" "DG$g" }
             }
-        } elseif ($esa -and -not $NoEsxcli -and $entry.Role -eq "Data") {
+        } elseif ($esa -and -not $computeOnly -and -not $NoEsxcli -and $entry.Role -eq "Data") {
             try {
                 $esxcli = Get-EsxCli -Server $server -VMHost $vmh -V2 -ErrorAction Stop
                 $pool = @($esxcli.vsan.storagepool.list.Invoke())
@@ -642,7 +677,7 @@ foreach ($cl in $vsanClusters) {
         Datacenter            = $dcName
         VCenter               = $server.Name
         VCenterVersion        = "$($server.Version) build $($server.Build)"
-        Architecture          = if ($esa) { "ESA" } else { "OSA" }
+        Architecture          = if ($computeOnly) { "" } elseif ($esa) { "ESA" } else { "OSA" }
         Mode                  = $mode
         Hosts                 = $clHosts.Count
         Datastore             = if ($vsanDs) { $vsanDs.Name } else { "" }
@@ -662,9 +697,19 @@ foreach ($cl in $vsanClusters) {
         StorageCluster        = if ($maxCfg) { ConvertTo-YesNo (Get-Prop $maxCfg @('Enabled')) } else { "" }
         PreferredFaultDomain  = $preferredFd
         WitnessHost           = if ($witnessHost) { $witnessHost.VMHost } else { "" }
+        RemoteDatastores      = (@($remoteDs | ForEach-Object { "$($_.Ds.Name)@$($_.Owner)" }) -join '|')
+        RemoteClients         = ""
     })
 }
 Write-Progress -Activity "vSAN cluster map" -Completed
+
+# Server side of the remote datastores: clusters of this vCenter that mount it
+foreach ($row in $clusterReport) {
+    if (-not $row.Datastore) { continue }
+    $clients = @($dsByCluster.Keys | Where-Object { $k = $_; @($dsByCluster[$k].Remote | Where-Object { $_.Ds.Name -eq $row.Datastore }).Count } | Sort-Object)
+    $row.RemoteClients = $clients -join '|'
+    if ($clients.Count) { Write-Log "$($row.Cluster): vSAN datastore $($row.Datastore) also mounted by $($clients -join ', ')" }
+}
 
 #endregion
 

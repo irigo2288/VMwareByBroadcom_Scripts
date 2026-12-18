@@ -22,6 +22,10 @@
         through CDP / LLDP
       - the vSAN datastore banner: type, raw capacity, reserve, usable capacity, features
         (deduplication, compression, encryption, file service...) and policies in use
+      - a compute-only cluster that mounts the vSAN datastore of another cluster (vSAN HCI
+        Mesh / datastore sharing) is drawn with its hosts and vSAN network, and a banner of
+        the remote datastore (server cluster, its capacity and features); the server cluster
+        lists the clusters that mount its datastore
 
     The HTML page has filters: hosts (standard nodes / every host / first N), site,
     capacity view (policies in use first, then RAID-1, RAID-5, RAID-6, all stretched when the
@@ -54,8 +58,8 @@
     Folder for the diagrams. Default: folder of the input files.
 
 .PARAMETER PassThru
-    Return one object per cluster (Cluster, Architecture, Mode, Hosts, Warnings, Findings,
-    Html, DrawIo), used by Get-VcfNetworkMap.ps1 for its index page.
+    Return one object per cluster (Cluster, Architecture, Mode, Hosts, Vendors, File, Warnings,
+    Findings, Html, DrawIo), used by Get-VcfNetworkMap.ps1 for its index page and tabs.
 
 .EXAMPLE
     .\New-VsanLldDiagram.ps1 -InputPath C:\Reports\wld01
@@ -75,8 +79,14 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.1.0
+    Version : 1.2.0
     Changelog:
+      1.2.0 (2026-12-18) - Remote vSAN datastores (HCI Mesh / datastore sharing): a compute-only
+                           cluster gets its own view (hosts and vSAN network, no disk, banner of
+                           the remote datastore with the capacity and features of the server
+                           cluster, MTU check against the server); the server cluster lists the
+                           clusters that mount its datastore. Tabs sorted by name and ready to be
+                           regrouped by Get-VcfNetworkMap (Index, Management, then VI domains).
       1.1.0 (2026-12-17) - Usage bar (total, used, free) with the warning / error thresholds of the
                            vSAN capacity view; vSAN health tests in yellow / red first in the
                            checks; switches stacked one per line with their short name (readable).
@@ -114,7 +124,7 @@ param(
     [switch]$PassThru
 )
 
-$ScriptVersion = "1.1.0"
+$ScriptVersion = "1.2.0"
 
 #region --- Helper Functions ---
 
@@ -266,6 +276,7 @@ $inDisks    = @(Import-DelimitedFile "$prefix-VsanDisks.csv")
 $inNet      = @(Import-DelimitedFile "$prefix-VsanNetwork.csv")
 $inPolicies = @(Import-DelimitedFile "$prefix-VsanPolicies.csv")
 $inHealth   = @(Import-DelimitedFile "$prefix-VsanHealth.csv")
+$allClusterRows = $inClusters
 if ($ClusterName) { $inClusters = @($inClusters | Where-Object { $n = $_.Cluster; @($ClusterName | Where-Object { $n -like $_ }).Count -gt 0 }) }
 if (-not $inClusters.Count) {
     Write-Log "No cluster to draw." "WARN"
@@ -285,6 +296,18 @@ foreach ($c in $inClusters) {
     $cName = $c.Cluster
     $esa = $c.Architecture -eq 'ESA'
     $mode = "$($c.Mode)"
+    # Remote vSAN datastores (HCI Mesh / datastore sharing): client side and server side
+    $co = $mode -eq 'Compute only'
+    $remotes = @("$($c.RemoteDatastores)" -split '\|' | Where-Object { $_ } | ForEach-Object { $pp = $_ -split '@', 2; [ordered]@{ ds = $pp[0]; owner = $(if ($pp.Count -gt 1) { $pp[1] } else { "" }) } })
+    $ownerRow = $null
+    if ($co -and $remotes.Count -and $remotes[0].owner) { $ownerRow = $allClusterRows | Where-Object { $_.Cluster -eq $remotes[0].owner } | Select-Object -First 1 }
+    if ($co -and $ownerRow) { $esa = $ownerRow.Architecture -eq 'ESA' }
+    $capRow = if ($co) { $ownerRow } else { $c }
+    $drawnFile = { param([string]$Name) if (@($inClusters | Where-Object { $_.Cluster -eq $Name }).Count) { "$filePrefix-$(& $safeName $Name)-vSAN-LLD" } else { "" } }
+    $clients = @("$($c.RemoteClients)" -split '\|' | Where-Object { $_ } | ForEach-Object {
+        $cn = $_; $cr = $allClusterRows | Where-Object { $_.Cluster -eq $cn } | Select-Object -First 1
+        [ordered]@{ id = $cn; h = $(if ($cr) { $cr.Hosts } else { "" }); f = (& $drawnFile $cn) }
+    })
     $findings = [System.Collections.Generic.List[object]]::new()
     $addFinding = { param([string]$Level, [string]$Title, [string]$Text) $findings.Add([ordered]@{ l = $Level; t = $Title; x = $Text }) }
 
@@ -357,7 +380,7 @@ foreach ($c in $inClusters) {
         foreach ($h1 in $zh) { $h1.zone = $zn }
         $role = if ($mode -eq 'Stretched') { if ($zn -eq $c.PreferredFaultDomain) { 'preferred site' } else { 'secondary site' } }
                 elseif ($mode -eq '2-node') { '2-node' }
-                elseif ($zn -eq 'cluster') { 'vSAN cluster' } else { 'fault domain' }
+                elseif ($zn -eq 'cluster') { if ($co) { 'compute only, vSAN client' } else { 'vSAN cluster' } } else { 'fault domain' }
         $title = if ($zn -eq 'cluster') { $cName } else { $zn }
         # Network slots, from the first host of the zone: one slot per set of uplinks
         $slots = [System.Collections.Generic.List[object]]::new()
@@ -411,30 +434,36 @@ foreach ($c in $inClusters) {
         }
     }
 
-    # --- Features ---
+    if ($co) {
+        $views.Clear()
+        $views.Add([ordered]@{ k = 'remote'; l = 'Remote vSAN datastore'; f = 0; why = 'capacity of the server cluster'; use = $false })
+    }
+
+    # --- Features (of the server cluster for a compute-only cluster) ---
+    $fr = if ($co -and $ownerRow) { $ownerRow } elseif ($co) { [PSCustomObject]@{} } else { $c }
     $feat = [System.Collections.Generic.List[object]]::new()
     if ($esa) {
-        $feat.Add(@('Compression', ($c.Compression -eq 'Yes')))
-        $feat.Add(@('Global deduplication', ($c.Deduplication -eq 'Yes')))
+        $feat.Add(@('Compression', ($fr.Compression -eq 'Yes')))
+        $feat.Add(@('Global deduplication', ($fr.Deduplication -eq 'Yes')))
     } else {
-        $feat.Add(@('Deduplication and compression', ($c.Deduplication -eq 'Yes')))
-        if ($c.Deduplication -ne 'Yes') { $feat.Add(@('Compression only', ($c.Compression -eq 'Yes'))) }
+        $feat.Add(@('Deduplication and compression', ($fr.Deduplication -eq 'Yes')))
+        if ($fr.Deduplication -ne 'Yes') { $feat.Add(@('Compression only', ($fr.Compression -eq 'Yes'))) }
     }
-    $feat.Add(@("Encryption at rest$(if ($c.Kms) { " (KMS $($c.Kms))" })", ($c.Encryption -eq 'Yes')))
-    $feat.Add(@('Data-in-transit encryption', ($c.DataInTransitEncryption -eq 'Yes')))
-    $feat.Add(@('File service', ($c.FileService -eq 'Yes')))
-    if ($c.StorageCluster -eq 'Yes') { $feat.Add(@('vSAN storage cluster', $true)) }
+    $feat.Add(@("Encryption at rest$(if ($fr.Kms) { " (KMS $($fr.Kms))" })", ($fr.Encryption -eq 'Yes')))
+    $feat.Add(@('Data-in-transit encryption', ($fr.DataInTransitEncryption -eq 'Yes')))
+    $feat.Add(@('File service', ($fr.FileService -eq 'Yes')))
+    if ($fr.StorageCluster -eq 'Yes') { $feat.Add(@('vSAN storage cluster', $true)) }
 
     # --- Checks ---
     if ($mode -eq 'Standard' -and $dataHosts.Count -lt 3) { & $addFinding 'warn' 'Too few hosts' "$($dataHosts.Count) host(s): a standard vSAN cluster needs 3 hosts (4 to rebuild after a host failure)." }
-    $counts = @($dataHosts | Group-Object { $_.disks })
+    $counts = @(if (-not $co) { $dataHosts | Group-Object { $_.disks } })
     if ($counts.Count -gt 1) {
         $major = ($counts | Sort-Object Count -Descending | Select-Object -First 1).Name
         $odd = @($dataHosts | Where-Object { "$($_.disks)" -ne $major } | ForEach-Object { "$($_.name): $($_.disks)" })
         & $addFinding 'warn' 'Disk count differs between hosts' "Most hosts have $major capacity disks. Different: $($odd -join ', ') (disk missing, failed or not claimed?)."
         foreach ($h3 in $dataHosts) { if ("$($h3.disks)" -ne $major) { $h3.note = "$(if ($h3.disks -lt [int]$major) { [int]$major - $h3.disks } else { $h3.disks - [int]$major }) disk(s) $(if ($h3.disks -lt [int]$major) { 'missing' } else { 'more' })" } }
-    } elseif ($dataHosts.Count) { & $addFinding 'ok' 'Same disk count on every host' "$($dataHosts[0].disks) capacity disks per host." }
-    $allSizes = @($dataHosts | ForEach-Object { $_.sizes } | Sort-Object -Unique)
+    } elseif ($dataHosts.Count -and -not $co) { & $addFinding 'ok' 'Same disk count on every host' "$($dataHosts[0].disks) capacity disks per host." }
+    $allSizes = @(if (-not $co) { $dataHosts | ForEach-Object { $_.sizes } | Sort-Object -Unique })
     if ($allSizes.Count -gt 1) { & $addFinding 'warn' 'Mixed disk sizes' "Capacity disks of $(($allSizes | ForEach-Object { "$_ TB" }) -join ', ') in the cluster: the usable capacity depends on the smallest hosts." }
     $hwSet = @($dataHosts | ForEach-Object { "$($_.vendor.n) $($_.model)" } | Sort-Object -Unique)
     if ($hwSet.Count -gt 1) { & $addFinding 'warn' 'Different server models' ($hwSet -join ', ') }
@@ -461,9 +490,22 @@ foreach ($c in $inClusters) {
         else { & $addFinding 'ok' 'Sites balanced' "Hosts per site: $($zc -join ', ')." }
     }
     if ($mode -in @('Stretched', '2-node') -and -not $witHost) { & $addFinding 'warn' 'Witness not found' 'The witness host was not collected.' }
-    $total = ConvertTo-Number $c.TotalGB; $free = ConvertTo-Number $c.FreeGB
-    $warnGb = ConvertTo-Number $c.WarningThresholdGB; $errGb = ConvertTo-Number $c.ErrorThresholdGB
-    if ($total -gt 0) {
+    $total = 0; $free = 0; $warnGb = 0; $errGb = 0
+    if ($capRow) {
+        $total = ConvertTo-Number $capRow.TotalGB; $free = ConvertTo-Number $capRow.FreeGB
+        $warnGb = ConvertTo-Number $capRow.WarningThresholdGB; $errGb = ConvertTo-Number $capRow.ErrorThresholdGB
+    }
+    if ($co) {
+        foreach ($rm in $remotes) { & $addFinding 'ok' 'Remote vSAN datastore' "Compute-only cluster (vSAN HCI Mesh / datastore sharing): uses $($rm.ds) of $(if ($rm.owner) { "cluster $($rm.owner)" } else { 'a cluster of another vCenter (or not collected)' }). No local vSAN disk." }
+        if ($ownerRow) {
+            $srvMtu = @($inNet | Where-Object { $_.Cluster -eq $ownerRow.Cluster -and @("$($_.Services)" -split ',') -contains 'vsan' } | ForEach-Object { "$($_.Mtu)" } | Sort-Object -Unique)
+            $cliMtu = @($dataHosts | ForEach-Object { $_.vmks | Where-Object { $_.svc -contains 'vsan' } | ForEach-Object { "$($_.mtu)" } } | Sort-Object -Unique)
+            if ($srvMtu.Count -and $cliMtu.Count -and (Compare-Object $srvMtu $cliMtu)) { & $addFinding 'warn' 'vSAN MTU differs from the server cluster' "MTU $($cliMtu -join ', ') here, $($srvMtu -join ', ') on $($ownerRow.Cluster): vSAN traffic between client and server needs the same MTU end to end." }
+            elseif ($srvMtu.Count -and $cliMtu.Count) { & $addFinding 'ok' 'Same vSAN MTU as the server cluster' "MTU $($cliMtu -join ', ')." }
+        }
+    }
+    if ($clients.Count) { & $addFinding 'ok' 'Shared vSAN datastore' "Also mounted by: $(@($clients | ForEach-Object { "$($_.id)$(if ($_.h) { " ($($_.h) hosts)" })" }) -join ', ') (vSAN HCI Mesh / datastore sharing). Their VMs use this capacity." }
+    if ($total -gt 0 -and -not $co) {
         $usedGb = $total - $free
         $pct = [math]::Round(100 * $usedGb / $total)
         if ($errGb -gt 0 -and $usedGb -ge $errGb) { & $addFinding 'warn' 'Above the vSAN error threshold' "$pct % used ($([math]::Round($usedGb / 1000, 1)) TB): above the error threshold of the vSAN capacity view ($([math]::Round($errGb / 1000, 1)) TB)." }
@@ -492,8 +534,10 @@ foreach ($c in $inClusters) {
     }
 
     $models.Add([ordered]@{
-        id = $cName; dc = $c.Datacenter; vc = $c.VCenter; vcv = $c.VCenterVersion; arch = $c.Architecture; mode = $mode
-        ds = $c.Datastore; total = $total / 1000; free = $free / 1000; ratio = $c.EfficiencyRatio
+        id = $cName; dc = $c.Datacenter; vc = $c.VCenter; vcv = $c.VCenterVersion; arch = $(if ($co) { if ($ownerRow) { $ownerRow.Architecture } else { "" } } else { $c.Architecture }); mode = $mode
+        co = $co; owner = $(if ($remotes.Count) { $remotes[0].owner } else { "" }); ownerMode = $(if ($ownerRow) { $ownerRow.Mode } else { "" }); ownerFile = $(if ($co -and $remotes.Count -and $remotes[0].owner) { & $drawnFile $remotes[0].owner } else { "" })
+        remotes = @($remotes); clients = @($clients)
+        ds = $(if ($co -and $remotes.Count) { $remotes[0].ds } else { $c.Datastore }); total = $total / 1000; free = $free / 1000; ratio = $(if ($capRow) { $capRow.EfficiencyRatio } else { "" })
         warnAt = $warnGb / 1000; errAt = $errGb / 1000; customThr = ($c.CustomThreshold -eq 'Yes'); health = "$($c.OverallHealth)"
         esxi = ($verSet -join ', '); hosts = @($dataHosts); witness = $witness; zones = $zones
         raw = $raw; reserve = $reserve; views = @($views); feat = @($feat); finds = @($findings)
@@ -542,7 +586,7 @@ footer{color:#4b6178;font-size:12px;padding:0 24px 30px}svg text{font-family:"Se
 <footer>__FOOTER__ · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · &copy; __YEAR__ Valentin Collin</footer>
 <script>
 {
-const M=__MODEL__,NAV=__NAV__,YEAR=__YEAR__,MAXD=__MAXD__;
+const M=__MODEL__,NAV=/*NAV*/__NAV__/*NAV*/,YEAR=__YEAR__,MAXD=__MAXD__;
 const arr=a=>a==null?[]:Array.isArray(a)?a:[a];
 const st={h:'std',s:'all',p:arr(M.views)[0].k,u:'TB',t:null,n:0};
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -566,7 +610,8 @@ function hostCard(h,x,y,count,members){const w=300,bh=26+30*rows(h),ch=cardH(h),
  o+=server(x+12,y+34,w-30,h.vendor,count);
  o+=`<text class="fit" data-w="${w}" x="${x+12}" y="${y+78}" font-size="11.5" fill="#0a2540"><tspan font-weight="700" fill="${h.vendor.c}">${esc(h.vendor.n)}</tspan> <tspan font-weight="700">${esc(h.model)}</tspan> · ESXi ${esc(h.esxi)}</text>`;
  o+=`<rect x="${x+12}" y="${y+88}" width="${w}" height="${bh}" rx="6" fill="#f3f6fa" stroke="#d8e2ec"/>`;
- if(dgs.length){o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">${dgs.length} disk group${dgs.length>1?'s':''} · ${esc(h.diskText)} capacity · ${fmt(h.raw)} raw</text>`;
+ if(M.co)o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">No local vSAN disk · compute only</text><text class="fit" data-w="${w-16}" x="${x+20}" y="${y+120}" font-size="11" fill="#4b6178">uses the remote vSAN datastore ${esc(M.ds)}</text>`;
+ else if(dgs.length){o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">${dgs.length} disk group${dgs.length>1?'s':''} · ${esc(h.diskText)} capacity · ${fmt(h.raw)} raw</text>`;
   dgs.forEach((g,gi)=>{const yy=y+110+gi*30,cap=arr(g.cap),sh=Math.min(cap.length,MAXD-1);o+=`<text x="${x+20}" y="${yy+14}" font-size="10.5" font-weight="700" fill="#4b6178">${esc(g.n)}</text><g><title>cache ${g.cache} TB ${esc(g.cm)}</title>${disk(x+52,yy,1)}</g><path d="M${x+80} ${yy+2} V${yy+20}" stroke="#c9d4df"/>`;
    for(let i=0;i<sh;i++)o+=disk(x+88+i*26,yy);if(cap.length>sh)o+=`<text x="${x+88+sh*26+2}" y="${yy+15}" font-size="12" font-weight="700" fill="#33506e">+${cap.length-sh}</text>`})}
  else{o+=`<text class="fit" data-w="${w-16}" x="${x+20}" y="${y+102}" font-size="11" font-weight="700" fill="#33506e">Storage pool · ${esc(h.diskText||'no disk listed')}${h.nvme?' NVMe':''} · ${fmt(h.raw)} raw</text>`;
@@ -596,7 +641,7 @@ function draw(){
  if(M.witness){const w=M.witness;o.push(`<text x="${cx}" y="34" text-anchor="middle" font-size="20" font-weight="300" fill="#0a2540">Witness${w.fd&&!/witness/i.test(w.fd)?' · '+esc(w.fd):''}</text>`);
   o.push(`<g data-k="wit"><title>${esc(w.name)}\n${esc(w.vendor.n)} ${esc(w.model)} · ESXi ${esc(w.esxi)}</title><rect x="${cx-180}" y="48" width="360" height="104" rx="10" fill="#f6f0fd" stroke="${C.wit}" stroke-width="2"/>${server(cx-160,62,260,w.vendor,1)}<text class="fit" data-w="330" x="${cx-160}" y="110" font-size="12" font-weight="700" fill="#0a2540">${esc(w.name)} · ${w.appliance?'witness appliance':esc(w.vendor.n+' '+w.model)}</text><text class="fit" data-w="330" x="${cx-160}" y="127" font-size="11.5" fill="#4b6178">${esc([w.l1,'ESXi '+w.esxi].filter(Boolean).join(' · '))}</text></g>`)}
  Z.forEach((q,si)=>{const x0=x,z=q.z,alt=M.mode==='Stretched'&&z.r==='secondary site';
-  o.push(`<rect x="${x0}" y="${top}" width="${q.zw}" height="${zhMax}" rx="16" fill="${alt?'#f1e8fb':'#e6f0fb'}" stroke="${alt?'#8a4fd0':'#3b78c4'}" stroke-dasharray="6 4"/><text x="${x0+18}" y="${top+30}" font-size="20" font-weight="300" fill="#0a2540">${esc(z.title)} · ${esc(z.r)}</text><text x="${x0+q.zw-18}" y="${top+30}" text-anchor="end" font-size="12.5" fill="#33506e">${q.hs.length} host${q.hs.length>1?'s':''}${z.fd?' · fault domain '+esc(z.fd):''} · ${fmt(q.hs.reduce((a,h)=>a+h.raw,0))} raw</text>`);
+  o.push(`<rect x="${x0}" y="${top}" width="${q.zw}" height="${zhMax}" rx="16" fill="${alt?'#f1e8fb':'#e6f0fb'}" stroke="${alt?'#8a4fd0':'#3b78c4'}" stroke-dasharray="6 4"/><text x="${x0+18}" y="${top+30}" font-size="20" font-weight="300" fill="#0a2540">${esc(z.title)} · ${esc(z.r)}</text><text x="${x0+q.zw-18}" y="${top+30}" text-anchor="end" font-size="12.5" fill="#33506e">${q.hs.length} host${q.hs.length>1?'s':''}${z.fd?' · fault domain '+esc(z.fd):''}${M.co?'':' · '+fmt(q.hs.reduce((a,h)=>a+h.raw,0))+' raw'}</text>`);
   q.list.forEach((e,i)=>o.push(hostCard(e.h,x0+18+(i%q.cols)*340,top+50+Math.floor(i/q.cols)*q.ch,e.count,e.members)));
   const sy=top+zhMax+22;arr(z.slots).forEach((s,i)=>o.push(slotDraw(x0+40+i*230,sy,s)));
   const swRows=Math.max(1,...arr(z.slots).map(s=>Math.min(3,arr(s.sw).length)+(arr(s.sw).length>3?1:0)));maxY=Math.max(maxY,sy+92+(arr(z.slots).length?swRows*30:0));
@@ -607,17 +652,22 @@ function draw(){
  // datastore banner
  const v=arr(M.views).find(q=>q.k===st.p)||arr(M.views)[0],hasWi=v.use&&v.wt!=null;
  const usable=hasWi?v.wt:Math.max(0,(M.raw-M.reserve)*v.f),by=maxY+30,bw=W-40,wide=bw>=1300,c2=wide?bw*0.48:70,c3=wide?bw*0.72:380,dy=wide?0:220,bh=wide?240:400;
- let b=`<g data-k="cap"><rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#4a90d0"/><text x="70" y="${by+44}" font-size="24" font-weight="600" fill="#fff">vSAN datastore${M.ds?' · '+esc(M.ds):''}</text><text x="70" y="${by+74}" font-size="16" fill="#fff">Type: ${esc(M.arch)} · ${esc(M.mode.toLowerCase())} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">Raw: ${fmt(M.raw)} · reserve ${fmt(M.reserve)} (estimate)</text>`;
+ let b=`<g data-k="cap"><rect x="20" y="${by}" width="${bw}" height="${bh}" rx="40" fill="#4a90d0"/><text x="70" y="${by+44}" font-size="24" font-weight="600" fill="#fff">${M.co?'Remote vSAN datastore':'vSAN datastore'}${M.ds?' · '+esc(M.ds):''}</text>`;
+ if(M.co){const ol=M.owner?(M.ownerFile?`<a href="${esc(M.ownerFile)}.html"><tspan text-decoration="underline">${esc(M.owner)}</tspan></a>`:esc(M.owner)):'another vCenter (not collected)';
+  b+=`<text x="70" y="${by+74}" font-size="16" fill="#fff">Served by cluster ${ol}${M.arch?' · '+esc(M.arch):''}${M.ownerMode?' · '+esc(M.ownerMode.toLowerCase()):''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">This cluster: compute only (vSAN client) · ${arr(M.hosts).length} hosts</text><text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#fff">No local vSAN disk: capacity and policies are the server cluster ones</text>`}
+ else{b+=`<text x="70" y="${by+74}" font-size="16" fill="#fff">Type: ${esc(M.arch)} · ${esc(M.mode.toLowerCase())} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}</text><text x="70" y="${by+100}" font-size="16" fill="#fff">Raw: ${fmt(M.raw)} · reserve ${fmt(M.reserve)} (estimate)</text>`;
  if(v.f||hasWi){b+=`<text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#fff">Usable, ${esc(v.l)}${v.use?' (in use, '+v.vms+' VMs)':''}: ${fmt(usable)}${hasWi?'':' (estimate)'}</text>`;
   if(hasWi&&v.wf!=null)b+=`<text x="70" y="${by+146}" font-size="13" fill="#fff">vCenter what-if for this policy: ${fmt(v.wf)} free</text>`}
- else b+=`<text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#ffe0e8">${esc(v.l)}: ${esc(v.why)}</text>`;
+ else b+=`<text x="70" y="${by+126}" font-size="16" font-weight="700" fill="#ffe0e8">${esc(v.l)}: ${esc(v.why)}</text>`}
  if(M.total){const used=M.total-M.free,r=Math.min(1,used/M.total),bx=70,bwid=Math.min(560,(wide?bw*0.45:bw)-70),yb=by+(hasWi&&v.wf!=null?176:156);
   b+=`<text x="${bx}" y="${yb-6}" font-size="13" font-weight="700" fill="#fff">Usage (vCenter) · total ${fmt(M.total)}${M.ratio?' · efficiency '+esc(M.ratio)+'×':''}</text>`;
   b+=`<rect x="${bx}" y="${yb}" width="${bwid}" height="24" rx="5" fill="#ffffff40" stroke="#fff"/><rect x="${bx}" y="${yb}" width="${bwid*r}" height="24" rx="5" fill="${M.errAt&&used>=M.errAt?'#ff5c8a':M.warnAt&&used>=M.warnAt?'#ffd166':'#fff'}"/>`;
   b+=`<text x="${bx+6}" y="${yb+16.5}" font-size="12.5" font-weight="700" fill="#0a2540">used ${fmt(used)} (${Math.round(r*100)} %)</text><text x="${bx+bwid-6}" y="${yb+16.5}" text-anchor="end" font-size="12.5" font-weight="700" fill="#0a2540">free ${fmt(M.free)}</text>`;
   [[M.warnAt,'#ffd166','warning'],[M.errAt,'#ff5c8a','error']].forEach(([t,c,l],i)=>{if(!t||t>M.total)return;const tx=bx+bwid*t/M.total;b+=`<g><title>vSAN ${l} threshold${M.customThr?' (custom)':''}: ${fmt(t)}</title><path d="M${tx} ${yb-6} V${yb+1} M${tx} ${yb+23} V${yb+30}" stroke="${c}" stroke-width="3"/>${(()=>{const lt=l+' '+fmt(t),lw=lt.length*6.6+12,lx=i?tx-2:tx-lw+2;return `<rect x="${lx}" y="${yb+30}" width="${lw}" height="17" rx="8" fill="${c}"/><text x="${lx+lw/2}" y="${yb+42.5}" text-anchor="middle" font-size="11" font-weight="700" fill="#0a2540">${lt}</text>`})()}</g>`})}
  b+=`<text x="${c2}" y="${by+dy+44}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Features</text>${arr(M.feat).map((p,i)=>`<text x="${c2}" y="${by+dy+70+i*20}" font-size="14" fill="#fff" opacity="${p[1]?1:.55}">${p[1]?'✔':'✖'} ${esc(p[0])}</text>`).join('')}`;
- const pol=arr(M.views).filter(q=>q.use);b+=`<text x="${c3}" y="${by+dy+44}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Policies in use</text>${pol.length?pol.slice(0,6).map((q,i)=>`<text class="fit" data-w="${bw-c3-30}" x="${c3}" y="${by+dy+70+i*20}" font-size="14" fill="#fff">${esc(q.l)} · ${esc(q.prot)} · ${q.vms} VMs</text>`).join(''):`<text x="${c3}" y="${by+dy+70}" font-size="14" fill="#fff" opacity=".7">not collected</text>`}</g>`;
+ const pol=arr(M.views).filter(q=>q.use),cl=arr(M.clients),np=cl.length?3:6;b+=`<text x="${c3}" y="${by+dy+44}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Policies in use</text>${M.co?`<text x="${c3}" y="${by+dy+70}" font-size="14" fill="#fff" opacity=".8">see the server cluster</text>`:pol.length?pol.slice(0,np).map((q,i)=>`<text class="fit" data-w="${bw-c3-30}" x="${c3}" y="${by+dy+70+i*20}" font-size="14" fill="#fff">${esc(q.l)} · ${esc(q.prot)} · ${q.vms} VMs</text>`).join(''):`<text x="${c3}" y="${by+dy+70}" font-size="14" fill="#fff" opacity=".7">not collected</text>`}`;
+ if(cl.length){const cy=by+dy+70+Math.max(1,Math.min(pol.length,np))*20+12;b+=`<text x="${c3}" y="${cy}" font-size="16" font-weight="700" fill="#fff" text-decoration="underline">Also mounted by (compute only)</text>`+cl.slice(0,4).map((q,i)=>`<text x="${c3}" y="${cy+26+i*20}" font-size="14" fill="#fff">${q.f?`<a href="${esc(q.f)}.html"><tspan text-decoration="underline">${esc(q.id)}</tspan></a>`:esc(q.id)}${q.h?' · '+q.h+' hosts':''}</text>`).join('')}
+ b+=`</g>`;
  o.push(b);
  o.push(`<a href="mailto:valentin@vcollin.com"><text x="${W-16}" y="${by+bh+26}" text-anchor="end" font-size="12.5" font-weight="600" fill="#6f8aa6">Made by valentin@vcollin.com · © ${YEAR} Valentin Collin</text></a>`);
  svg.innerHTML=o.join('');svg.querySelectorAll('[data-k]').forEach(el=>{el.style.opacity=!st.t||['host','cap'].includes(el.dataset.k)||el.dataset.k===st.t?1:.12});
@@ -627,10 +677,10 @@ function controls(){const b=(k,v,l)=>`<button data-${k}="${esc(v)}" aria-pressed
  const zs=arr(M.zones);
  document.getElementById('hp').innerHTML=`<span class="seg"><b>Hosts</b>${M.mode!=='2-node'?b('h','std','Standard nodes'):''}${b('h','all','Every host')}<label>&nbsp;first <input id="hn" type="number" min="1" placeholder="all" value="${st.n||''}"> per site</label></span>`+
   (zs.length>1?`<span class="seg"><b>${M.mode==='Stretched'?'Site':'Fault domain'}</b>${b('s','all','All')}${zs.map(z=>b('s',z.n,z.n)).join('')}</span>`:'')+
-  `<span class="seg"><b>Capacity view</b>${arr(M.views).map(q=>b('p',q.k,q.l+(q.use?' (in use)':''))).join('')}</span><span class="seg"><b>Unit</b>${b('u','TB','TB')}${b('u','TiB','TiB')}</span><span class="seg"><b>Traffic</b>${b('t','vsan','vSAN')}${M.witness?b('t','wit','Witness'):''}${b('t','mgmt','Other')}</span>`}
+  (M.co?'':`<span class="seg"><b>Capacity view</b>${arr(M.views).map(q=>b('p',q.k,q.l+(q.use?' (in use)':''))).join('')}</span>`)+`<span class="seg"><b>Unit</b>${b('u','TB','TB')}${b('u','TiB','TiB')}</span><span class="seg"><b>Traffic</b>${b('t','vsan','vSAN')}${M.witness?b('t','wit','Witness'):''}${b('t','mgmt','Other')}</span>`}
 document.getElementById('ttl').textContent='vSAN LLD - '+M.id;
-document.getElementById('sub').textContent=`vSAN ${M.arch} · ${M.mode} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}${M.dc?' · datacenter '+M.dc:''} · vCenter ${M.vc} ${M.vcv||''} · ESXi ${M.esxi}${M.health?' · vSAN health '+M.health:''}`;
-document.getElementById('tabs').innerHTML=arr(NAV).map(n=>`<a href="${esc(n.f)}.html"${n.id===M.id?' aria-current="page"':''}>${esc(n.id)}<small>${esc(n.a)} · ${esc(n.m)} · ${n.h} hosts · ${esc(n.v)}</small></a>`).join('');
+document.getElementById('sub').textContent=`${M.co?'vSAN client of '+M.ds+(M.owner?' (cluster '+M.owner+')':''):'vSAN '+M.arch} · ${M.mode} · ${arr(M.hosts).length} hosts${M.witness?' + witness':''}${M.dc?' · datacenter '+M.dc:''} · vCenter ${M.vc} ${M.vcv||''} · ESXi ${M.esxi}${M.health?' · vSAN health '+M.health:''}`;
+document.getElementById('tabs').innerHTML=arr(NAV).map(n=>n.idx?`<a href="${esc(n.u)}">Index<small>every domain</small></a>`:`<a href="${esc(n.u||n.f+'.html')}"${n.f===M.file?' aria-current="page"':''}>${esc(n.id)}<small>${esc([n.g,n.a,n.m,n.h+' hosts',n.v].filter(Boolean).join(' · '))}</small></a>`).join('');
 document.getElementById('finds').innerHTML=arr(M.finds).map(f=>`<div class="f ${f.l}"><b>${esc(f.t)}</b>${esc(f.x)}</div>`).join('')||'<p>No check.</p>';
 document.getElementById('tb').innerHTML=arr(M.hosts).map(h=>`<tr><td>${esc(h.name)}</td><td>${esc(h.zone)}${h.fd&&h.fd!==h.zone?' / '+esc(h.fd):''}</td><td>${esc(h.vendor.n)}</td><td>${esc(h.model)}</td><td>${esc(h.serial)}</td><td>${esc(h.esxi)} ${esc(h.build)}</td><td>${arr(h.dg).length?arr(h.dg).map(g=>esc(g.n)+': cache '+g.cache+' TB + '+arr(g.cap).length+' × '+(arr(g.cap)[0]||0)+' TB').join('<br>'):esc(h.diskText)}${h.diskModels?'<br><small>'+esc(h.diskModels)+'</small>':''}</td><td>${h.raw} TB</td><td>${esc(h.vsan)}</td></tr>`).join('');
 document.getElementById('nt').innerHTML=arr(M.hosts).concat(M.witness?[]:[]).map(h=>arr(h.vmks).map(v=>`<tr><td>${esc(h.name)}</td><td>${esc(v.vmk)}</td><td>${esc(arr(v.svc).join(', '))}</td><td>${esc(v.ip)}</td><td>${esc(v.mtu)}</td><td>${esc(v.sw)} / ${esc(v.pg)}</td><td>${esc(arr(v.act).join(', '))} (${spd(v.spd)})</td><td>${esc(arr(v.sby).join(', '))}</td><td>${esc(Object.entries(v.nb||{}).map(e=>e[0]+': '+e[1]).join(' · '))}</td></tr>`).join('')).join('');
@@ -670,7 +720,7 @@ draw();
 
 #region --- Output ---
 
-$nav = @($models | ForEach-Object { [ordered]@{ id = $_.id; f = $_.file; a = $_.arch; m = $_.mode; h = @($_.hosts).Count; v = (@($_.hosts | ForEach-Object { $_.vendor.n } | Sort-Object -Unique) -join ', ') } })
+$nav = @($models | Sort-Object { $_.id } | ForEach-Object { [ordered]@{ id = $_.id; f = $_.file; a = $_.arch; m = $_.mode; h = @($_.hosts).Count; v = (@($_.hosts | ForEach-Object { $_.vendor.n } | Sort-Object -Unique) -join ', ') } })
 $navJson = (ConvertTo-Json -InputObject @($nav) -Depth 5 -Compress) -replace '</', '<\/'
 $year = (Get-Date).Year
 $written = [System.Collections.Generic.List[string]]::new()
@@ -751,7 +801,7 @@ foreach ($m in $models) {
             & $addCell "" "rounded=1;arcSize=4;dashed=1;fillColor=$(if ($alt) { '#f1e8fb' } else { '#e6f0fb' });strokeColor=$(if ($alt) { '#8a4fd0' } else { '#3b78c4' });" $x0 $top $q.zw $zhMax
             & $txt "<font style='font-size:20px'>$(ConvertTo-XmlText $z.title) · $(ConvertTo-XmlText $z.r)</font>" ($x0 + 18) ($top + 8) 420 30
             $zRaw = ($q.hs | ForEach-Object { $_.raw } | Measure-Object -Sum).Sum
-            & $txt "$($q.hs.Count) host(s)$(if ($z.fd) { ' · fault domain ' + (ConvertTo-XmlText $z.fd) }) · $(& $tb $zRaw) raw" ($x0 + $q.zw - 318) ($top + 16) 300 20 "align=right;fontSize=12.5;fontColor=#33506e;"
+            & $txt "$($q.hs.Count) host(s)$(if ($z.fd) { ' · fault domain ' + (ConvertTo-XmlText $z.fd) })$(if (-not $m.co) { " · $(& $tb $zRaw) raw" })" ($x0 + $q.zw - 318) ($top + 16) 300 20 "align=right;fontSize=12.5;fontColor=#33506e;"
             $i = 0
             foreach ($e in $q.list) {
                 $hx = $x0 + 18 + ($i % $q.cols) * 340; $hy = $top + 50 + [math]::Floor($i / $q.cols) * $q.ch; $i++
@@ -762,7 +812,9 @@ foreach ($m in $models) {
                 & $serverCells ($hx + 12) ($hy + 34) 270 $hh.vendor $e.count
                 & $txt "<b><font color='$($hh.vendor.c)'>$(ConvertTo-XmlText $hh.vendor.n)</font> $(ConvertTo-XmlText $hh.model)</b> · ESXi $(ConvertTo-XmlText $hh.esxi)" ($hx + 12) ($hy + 66) 300 18 "fontSize=11;"
                 & $addCell "" "rounded=1;arcSize=6;fillColor=#f3f6fa;strokeColor=#d8e2ec;" ($hx + 12) ($hy + 88) 300 $bh
-                if (@($hh.dg).Count) {
+                if ($m.co) {
+                    & $txt "<b>No local vSAN disk · compute only</b><br>uses the remote vSAN datastore $(ConvertTo-XmlText $m.ds)" ($hx + 20) ($hy + 91) 290 32 "fontSize=10.5;fontColor=#33506e;"
+                } elseif (@($hh.dg).Count) {
                     & $txt "<b>$(@($hh.dg).Count) disk group(s) · $(ConvertTo-XmlText $hh.diskText) capacity · $(& $tb $hh.raw) raw</b>" ($hx + 20) ($hy + 91) 290 16 "fontSize=10.5;fontColor=#33506e;"
                     $gi = 0
                     foreach ($g in $hh.dg) {
@@ -822,12 +874,17 @@ foreach ($m in $models) {
         $hasWi = $view.use -and $null -ne $view.wt
         $usable = if ($hasWi) { $view.wt } else { [math]::Max(0.0, ($m.raw - $m.reserve) * $view.f) }
         $by = $maxY + 30; $bw = $diagW - 40
+        if ($m.co) {
+            $left = "<font style='font-size:24px'><b>Remote vSAN datastore$(if ($m.ds) { ' · ' + (ConvertTo-XmlText $m.ds) })</b></font><br>Served by cluster $(if ($m.owner) { ConvertTo-XmlText $m.owner } else { 'of another vCenter (not collected)' })$(if ($m.arch) { " · $($m.arch)" })$(if ($m.ownerMode) { " · $($m.ownerMode.ToLower())" })<br>This cluster: compute only (vSAN client) · $(@($m.hosts).Count) hosts<br><b>No local vSAN disk: capacity and policies are the server cluster ones</b>"
+        } else {
         $left = "<font style='font-size:24px'><b>vSAN datastore$(if ($m.ds) { ' · ' + (ConvertTo-XmlText $m.ds) })</b></font><br>Type: $($m.arch) · $($m.mode.ToLower()) · $(@($m.hosts).Count) hosts$(if ($m.witness) { ' + witness' })<br>Raw: $(& $tb $m.raw) · reserve $(& $tb $m.reserve) (estimate)<br>"
         $left += if ($view.f -or $hasWi) { "<b>Usable, $(ConvertTo-XmlText $view.l)$(if ($view.use) { " (in use, $($view.vms) VMs)" }): $(& $tb $usable)$(if (-not $hasWi) { ' (estimate)' })</b>" } else { "<b>$(ConvertTo-XmlText $view.l): $(ConvertTo-XmlText $view.why)</b>" }
         if ($hasWi -and $null -ne $view.wf) { $left += "<br><font style='font-size:12px'>vCenter what-if for this policy: $(& $tb $view.wf) free</font>" }
+        }
         $featHtml = "<b><u>Features</u></b><br>" + ((@($m.feat) | ForEach-Object { if ($_[1]) { "✔ $(ConvertTo-XmlText $_[0])" } else { "<font color='#c9def2'>✖ $(ConvertTo-XmlText $_[0])</font>" } }) -join '<br>')
         $pols = @($m.views | Where-Object { $_.use })
-        $polHtml = "<b><u>Policies in use</u></b><br>" + $(if ($pols.Count) { (@($pols | Select-Object -First 6 | ForEach-Object { "$(ConvertTo-XmlText $_.l) · $(ConvertTo-XmlText $_.prot) · $($_.vms) VMs" }) -join '<br>') } else { "not collected" })
+        $polHtml = "<b><u>Policies in use</u></b><br>" + $(if ($m.co) { "see the server cluster" } elseif ($pols.Count) { (@($pols | Select-Object -First 6 | ForEach-Object { "$(ConvertTo-XmlText $_.l) · $(ConvertTo-XmlText $_.prot) · $($_.vms) VMs" }) -join '<br>') } else { "not collected" })
+        if (@($m.clients).Count) { $polHtml += "<br><br><b><u>Also mounted by (compute only)</u></b><br>" + (@($m.clients | Select-Object -First 4 | ForEach-Object { "$(ConvertTo-XmlText $_.id)$(if ($_.h) { " · $($_.h) hosts" })" }) -join '<br>') }
         $wide = $bw -ge 1300
         $bh = if ($wide) { 240 } else { 400 }
         & $addCell "" "rounded=1;arcSize=20;fillColor=#4a90d0;strokeColor=none;" 20 $by $bw $bh
@@ -865,6 +922,8 @@ foreach ($m in $models) {
             Architecture = $m.arch
             Mode         = $m.mode
             Hosts        = @($m.hosts).Count
+            Vendors      = (@($m.hosts | ForEach-Object { $_.vendor.n } | Sort-Object -Unique) -join ', ')
+            File         = $m.file
             Warnings     = @($m.finds | Where-Object { $_.l -eq 'warn' }).Count
             Findings     = @($m.finds | Where-Object { $_.l -eq 'warn' } | ForEach-Object { $_.t })
             Html         = $(if ($Format -contains 'Html') { "$base.html" } else { "" })

@@ -30,7 +30,7 @@ Lab with a self-signed certificate: add `-SkipCertificateCheck`. VCF 9.1 with a 
 
 One `<prefix>-<cluster>-vSAN-LLD.html` per cluster (offline, any browser) and the same drawing as `.drawio`.
 
-- **Tabs** at the top: the other clusters of the same run.
+- **Tabs** at the top: the other clusters of the same run. Run through `Get-VcfNetworkMap.ps1`: **Index** first, then the clusters of the **management domain**, then the **VI domains** in alphabetical order (the same tabs are on `index.html`).
 - **Filters**: hosts (*Standard nodes* groups identical hosts as "Standard node xN", *Every host*, or the first N per site), site / fault domain, **capacity view** (policies in use first, then RAID-1, RAID-5, RAID-6; all "stretched + local RAID" on a stretched cluster), unit **TB / TiB**, traffic highlight.
 - Zoom with the mouse wheel, drag to move. Hover a host, a disk group or a network block for details.
 - Below the drawing: the **checks**, the hosts and disks table, the network per host.
@@ -52,7 +52,7 @@ One `<prefix>-<cluster>-vSAN-LLD.html` per cluster (offline, any browser) and th
 Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog-get-vsanclustermapps1))
+- **Version:** 1.2.0 (see [Changelog](#changelog-get-vsanclustermapps1))
 - **Requirements:** PowerCLI (VCF.PowerCLI or VMware.PowerCLI with VMware.VimAutomation.Storage), Windows PowerShell 5.1 or PowerShell 7+. Read-only vCenter account (plus *Profile-driven storage > View* for the policies).
 
 ## What it reads
@@ -98,7 +98,7 @@ Collects the vSAN design of the clusters of a vCenter and writes five CSV files.
 
 | File | One row per | Main columns |
 |---|---|---|
-| `<prefix>-VsanClusters.csv` | vSAN cluster | `Architecture` (ESA / OSA), `Mode` (Standard / Stretched / 2-node / Storage cluster), `Hosts`, `Datastore`, `TotalGB`, `FreeGB`, `EfficiencyRatio`, `WarningThresholdGB`, `ErrorThresholdGB`, `CustomThreshold`, `OverallHealth`, `Deduplication`, `Compression`, `Encryption`, `Kms`, `DataInTransitEncryption`, `FileService`, `StorageCluster`, `PreferredFaultDomain`, `WitnessHost` |
+| `<prefix>-VsanClusters.csv` | vSAN cluster | `Architecture` (ESA / OSA), `Mode` (Standard / Stretched / 2-node / Storage cluster / Compute only), `Hosts`, `Datastore`, `TotalGB`, `FreeGB`, `EfficiencyRatio`, `WarningThresholdGB`, `ErrorThresholdGB`, `CustomThreshold`, `OverallHealth`, `Deduplication`, `Compression`, `Encryption`, `Kms`, `DataInTransitEncryption`, `FileService`, `StorageCluster`, `PreferredFaultDomain`, `WitnessHost`, `RemoteDatastores` (`datastore@server cluster`, remote vSAN datastores mounted by the cluster), `RemoteClients` (clusters that mount its vSAN datastore) |
 | `<prefix>-VsanHosts.csv` | host (and witness, `Role` = Witness) | `FaultDomain`, `Vendor`, `Model`, `Serial`, `EsxiVersion`, `EsxiBuild`, `State` |
 | `<prefix>-VsanDisks.csv` | vSAN disk | `Tier` (Cache / Capacity / StoragePool), `DiskGroup`, `Device`, `Vendor`, `Model`, `SizeGB` |
 | `<prefix>-VsanNetwork.csv` | VMkernel adapter | `Services`, `IP`, `Mtu`, `Switch`, `PortGroup`, `ActiveNics`, `StandbyNics`, `ActiveSpeedMb`, `ActiveNeighbors`, `StandbyNeighbors` |
@@ -118,6 +118,7 @@ Capacity thresholds: `WarningThresholdGB` and `ErrorThresholdGB` are the values 
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-18 | Remote vSAN datastores (vSAN HCI Mesh / datastore sharing): a compute-only cluster that mounts the vSAN datastore of another cluster is collected (`Mode` = Compute only, hosts and vSAN network, no disk). New `RemoteDatastores` and `RemoteClients` columns. The local vSAN datastore is found by its vSAN UUID |
 | 1.1.0 | 2026-12-17 | vSAN capacity warning / error thresholds (as in the vSAN UI) and overall vSAN health in VsanClusters.csv; new VsanHealth.csv with the vSAN health tests |
 | 1.0.3 | 2026-12-17 | Fix: "Index operation failed" on a VMkernel adapter whose port group has no active uplink in its teaming |
 | 1.0.2 | 2026-12-17 | The vCenter account is asked in the console (Read-Host): the Windows login dialog could open hidden behind other windows |
@@ -131,7 +132,7 @@ Capacity thresholds: `WarningThresholdGB` and `ErrorThresholdGB` are the values 
 Draws the vSAN LLD of each cluster from the CSV files, offline: one interactive HTML page and one draw.io file per cluster.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.1.0 (see [Changelog](#changelog-new-vsanllddiagramps1))
+- **Version:** 1.2.0 (see [Changelog](#changelog-new-vsanllddiagramps1))
 - **Requirements:** Windows PowerShell 5.1 or PowerShell 7+, no module, no connection.
 
 ## What it draws
@@ -145,6 +146,8 @@ Draws the vSAN LLD of each cluster from the CSV files, offline: one interactive 
 - **Datastore banner**: type, raw capacity, reserve, usable capacity of the chosen view, a **usage bar** (total, used, free, efficiency ratio) with the vSAN **warning** and **error** thresholds marked on it (the bar turns yellow / red past them), features, policies in use.
 
 Capacity views: the policies in use come first (with the vCenter what-if capacity when collected), then RAID-1, RAID-5 and RAID-6 (stretched: site mirroring + local RAID). A view that is not possible says why (RAID-6 needs 6 hosts, 2-node is RAID-1 only...). Estimate: usable = (raw - reserve) × protection factor, reserve = 10 % operations reserve + one host (host rebuild reserve, from 4 hosts; one host per site when stretched). Factors: RAID-1 FTT1 = 1/2, ESA RAID-5 = 4/5 from 6 hosts (2/3 with 3 to 5 hosts), OSA RAID-5 = 3/4, RAID-6 = 2/3, stretched = × 1/2.
+
+**Compute-only cluster** (it mounts the vSAN datastore of another cluster, vSAN HCI Mesh / datastore sharing): own view with its hosts ("No local vSAN disk") and vSAN network, and a **Remote vSAN datastore** banner with the server cluster (link to its LLD), its usage bar, thresholds and features. Check: same vSAN MTU as the server cluster. The server cluster view lists the clusters that mount its datastore ("Also mounted by").
 
 Checks: host count, disk count and size per host, server models, ESXi builds, hosts not connected, missing vSAN vmk, vSAN MTU, vSAN bandwidth (ESA 25G+, OSA all-flash 10G+), vSAN on a single uplink, sites balanced, witness found, datastore usage against the vSAN warning / error thresholds (70 % / 90 % when not collected), and every vSAN health test in yellow or red ("vSAN health: <test>"). The overall vSAN health is shown in the subtitle.
 
@@ -178,6 +181,7 @@ The draw.io file holds the default view (standard nodes, every site, first capac
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.2.0 | 2026-12-18 | Compute-only clusters that mount a remote vSAN datastore (view, banner, MTU check) and "Also mounted by" on the server cluster. Tabs sorted by name, regrouped by Get-VcfNetworkMap 1.5.0 (Index, management, VI domains) |
 | 1.1.0 | 2026-12-17 | Readable switches (one box per switch, short name). Datastore usage as a bar with total, used and free, and the vSAN warning / error thresholds. vSAN health warnings in the checks. Fix: usage percentage shown as 0 % in draw.io |
 | 1.0.1 | 2026-12-17 | Fix: "No cluster to draw" on Windows PowerShell 5.1 when the reports hold one vSAN cluster |
 | 1.0.0 | 2026-12-17 | First version: one view per cluster (HTML + draw.io), sites / fault domains side by side with the witness above, vendor branded hosts, standard node grouping, ESA storage pool / OSA disk groups, host network on one row, datastore banner with capacity views per RAID and policies in use, TB / TiB, filters, checks |
