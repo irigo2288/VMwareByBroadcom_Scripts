@@ -59,11 +59,11 @@ No token yet on VCF 9.1? Case A still works.
 
 On VCF 9.1, add `-VcfApiToken $token` to log in with the token instead of an account.
 
-In a lab with self-signed certificates, add `-SkipCertificateCheck` to any case.
+In a lab with self-signed certificates, add `-SkipCertificateCheck` to any case. Only the vSAN LLD: add `-VsanOnly` to any case (see [VsanLld](../VsanLld/)); no vSAN LLD: add `-NoVsan`.
 
 ## 3. Open the result
 
-Everything goes to `.\VcfNetworkMap-<date>-<time>\`. Open **`index.html`** in a browser (works offline): it links
+Everything goes to `.\VcfNetworkMap-<date>-<time>\`. Open **`index.html`** in a browser (works offline). Every page has the same **tabs**: first row *Index*, *Overview* and one tab per domain (the management domain first, then the VI domains in alphabetical order); second row the domain overview, the clusters of the domain and its *vSAN LLD*. The index links
 
 - the **global overview** (every domain, cluster, switch and link) and one overview per domain,
 - the **LLD of each cluster** (hosts, vmnics, cables, VMkernel adapters, checks). Zoom with the mouse wheel, drag to move, pick the hosts to show in the *Hosts* bar,
