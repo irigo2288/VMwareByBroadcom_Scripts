@@ -204,7 +204,7 @@ To check in a lab before relying on the report:
 Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.5.1 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.6.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
 - **Requirements:** PowerCLI (VCF.PowerCLI 9.1+ for VCF SSO), Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
@@ -217,7 +217,7 @@ Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager 
 | 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
 | 4b | vSAN (1.3.0+) | `..\VsanLld\Get-VsanClusterMap.ps1` + `New-VsanLldDiagram.ps1` -> `<domain>-vsan-*.csv` and one vSAN LLD (HTML + draw.io) per vSAN cluster. Domains without vSAN show "no vSAN cluster". Off with `-NoVsan` |
 | 5 | Overview | `<OutputFolder>\domains.csv`, then `New-VcfNetworkOverview.ps1` -> `VCF-Network-Overview.html` / `.drawio` (every domain) and `<domain>\<domain>-Network-Overview.html` / `.drawio` |
-| 6 | Index | `<OutputFolder>\index.html`: overviews, domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files |
+| 6 | Index and tabs | `<OutputFolder>\index.html`: overviews, domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files. Every page gets tabs: Index, overview, one tab per domain (management first, then VI in alphabetical order), then the clusters of the domain (network and vSAN) |
 
 ### Usage
 
@@ -288,6 +288,7 @@ From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF comp
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.6.0 | 2026-12-18 | Tabs on the network pages (overviews and cluster LLD): Index, global overview, one tab per domain (management first, then VI domains in alphabetical order), then the domain overview, its clusters and its vSAN LLD. Index page: one network row and one vSAN row |
 | 1.5.1 | 2026-12-18 | vSAN tabs on two levels: one tab per domain (Index, management, VI domains in alphabetical order), then the clusters of the domain |
 | 1.5.0 | 2026-12-18 | vSAN tabs on `index.html` and on every vSAN LLD page: Index, then the management domain, then the VI domains in alphabetical order. Compute-only clusters with a remote vSAN datastore are drawn |
 | 1.4.0 | 2026-12-18 | `-VsanOnly`: vSAN LLD only (for example through VCF Operations with one VCF SSO token), no network map |

@@ -193,8 +193,12 @@
 
 .NOTES
     Author  : Valentin Collin (valentin@vcollin.com)
-    Version : 1.5.1
+    Version : 1.6.0
     Changelog:
+      1.6.0 (2026-12-18) - Same tabs on the network pages: Index, global overview, one tab per
+                           domain (management first, then VI domains in alphabetical order), then
+                           the domain overview, the clusters of the domain and a link to its vSAN
+                           LLD. Index page: network row and vSAN row.
       1.5.1 (2026-12-18) - vSAN tabs on two levels: one tab per domain (Index, management, VI
                            domains in alphabetical order), then the clusters of the domain.
       1.5.0 (2026-12-18) - vSAN tabs on the index page and on every vSAN LLD page: Index first,
@@ -765,7 +769,6 @@ $vsanTabs = @(foreach ($r in @($results | Sort-Object @{ Expression = { if (& $i
 $vsanTabsHtml = ""
 if ($vsanTabs.Count) {
     $domTabs = @($vsanTabs | Group-Object { $_.g } | Sort-Object { [array]::IndexOf(@($vsanTabs | ForEach-Object { $_.g }), $_.Name) })
-    $vsanTabsHtml = "<nav class=`"dtabs`"><a href=`"index.html`" aria-current=`"page`">Index</a>" + (($domTabs | ForEach-Object { $first = $_.Group[0]; "<a href=`"$(ConvertTo-HtmlText $first.path)`">$(ConvertTo-HtmlText $_.Name)<small>$(ConvertTo-HtmlText "$($first.t) · $($_.Count) cluster$(if ($_.Count -gt 1) { 's' })")</small></a>" }) -join '') + "</nav>"
     foreach ($tab in $vsanTabs) {
         $page = Join-Path $OutputFolder $tab.path
         if (-not (Test-Path $page)) { continue }
@@ -776,6 +779,52 @@ if ($vsanTabs.Count) {
         $html = [regex]::Replace($html, '/\*NAV\*/.*?/\*NAV\*/', [System.Text.RegularExpressions.MatchEvaluator] { param($mm) "/*NAV*/$navJson/*NAV*/" })
         [System.IO.File]::WriteAllText($page, $html, (New-Object System.Text.UTF8Encoding($false)))
     }
+}
+# Network tabs (index page, network overviews and every network LLD page): Index, global
+# overview, one tab per domain (management first, then VI domains in alphabetical order),
+# then on a domain page: domain overview and the clusters of the domain
+$netDoms = @(foreach ($r in @($results | Sort-Object @{ Expression = { if (& $isMgmt $_) { 0 } else { 1 } } }, Domain)) {
+    $cls = @(@($r.Clusters) | Where-Object { $_.Html } | Sort-Object Cluster | ForEach-Object { [ordered]@{ id = "$($_.Cluster)"; path = (& $rel $_.Html) } })
+    $ov = if ($r.Overview -and $r.Overview.Html) { & $rel $r.Overview.Html } else { "" }
+    if (-not $cls.Count -and -not $ov) { continue }
+    $vs = @($vsanTabs | Where-Object { $_.g -eq "$($r.Domain)" } | Select-Object -First 1)
+    [ordered]@{ g = "$($r.Domain)"; t = $(if (& $isMgmt $r) { "Management" } else { "VI" }); ov = $ov; cls = $cls; vsan = $(if ($vs.Count) { $vs[0].path } else { "" }) }
+})
+$globalPath = if ($globalOverview -and $globalOverview.Html) { & $rel $globalOverview.Html } else { "" }
+$netNavHtml = {
+    param([string]$Page, [string]$CurDom)
+    $up = ""; if ($Page) { $up = '../' * @($Page -split '/').Count; $up = $up.Substring(3) }
+    $a = { param([string]$Path, [string]$Label, [string]$Small, [bool]$Cur) "<a href=`"$(ConvertTo-HtmlText "$up$Path")`"$(if ($Cur) { ' aria-current="page"' })>$(ConvertTo-HtmlText $Label)$(if ($Small) { "<small>$(ConvertTo-HtmlText $Small)</small>" })</a>" }
+    $row1 = (& $a "index.html" "Index" "" (-not $Page)) + $(if ($globalPath) { & $a $globalPath "Overview" "every domain" ($Page -eq $globalPath) }) +
+        (($netDoms | ForEach-Object { & $a $(if ($_.ov) { $_.ov } else { $_.cls[0].path }) $_.g "$($_.t) · $(@($_.cls).Count) cluster$(if (@($_.cls).Count -gt 1) { 's' })" ($_.g -eq $CurDom) }) -join '')
+    $html = "<nav class=`"ntabs`"><span class=`"lbl`">Network</span>$row1</nav>"
+    $d = $netDoms | Where-Object { $_.g -eq $CurDom } | Select-Object -First 1
+    if ($d) {
+        $row2 = $(if ($d.ov) { & $a $d.ov "Domain overview" "" ($Page -eq $d.ov) }) + ((@($d.cls) | ForEach-Object { & $a $_.path $_.id "" ($Page -eq $_.path) }) -join '') + $(if ($d.vsan) { & $a $d.vsan "vSAN LLD" "" $false })
+        $html += "<nav class=`"ntabs sub`">$row2</nav>"
+    }
+    return $html
+}
+$netNavCss = '.ntabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0 0}.ntabs .lbl{font:700 11px "Segoe UI",sans-serif;letter-spacing:.6px;text-transform:uppercase;color:#8fb3d6;margin-right:4px}.ntabs a{font:600 13.5px "Segoe UI",sans-serif;padding:5px 14px;border-radius:16px;background:#1d3b5c;color:#c9e4f7;text-decoration:none;border:1px solid #33577d}.ntabs a[aria-current=page]{background:#3b78c4;color:#fff;border-color:#3b78c4}.ntabs small{display:inline;font-weight:400;font-size:11px;opacity:.85;margin-left:6px;color:inherit}.ntabs.sub a{font-size:12.5px;padding:4px 12px;border-radius:8px;background:#12304f}.ntabs.sub a[aria-current=page]{background:#e8eff6;color:#0a2540;border-color:#e8eff6}'
+$netPages = @()
+if ($globalPath) { $netPages += [ordered]@{ path = $globalPath; dom = "" } }
+foreach ($d in $netDoms) {
+    if ($d.ov) { $netPages += [ordered]@{ path = $d.ov; dom = $d.g } }
+    foreach ($c in @($d.cls)) { $netPages += [ordered]@{ path = $c.path; dom = $d.g } }
+}
+foreach ($np in $netPages) {
+    $page = Join-Path $OutputFolder $np.path
+    if (-not (Test-Path $page)) { continue }
+    $html = [System.IO.File]::ReadAllText($page)
+    if ($html -notmatch '<p id="sub"></p>') { continue }
+    $navBlock = & $netNavHtml $np.path $np.dom
+    $html = $html.Replace('</style>', "$netNavCss</style>").Replace('<p id="sub"></p>', "<p id=`"sub`"></p>$navBlock")
+    [System.IO.File]::WriteAllText($page, $html, (New-Object System.Text.UTF8Encoding($false)))
+}
+$vsanTabsHtml = ""
+if ($vsanTabs.Count) {
+    $idxPill = if ($netDoms.Count) { "" } else { "<a href=`"index.html`" aria-current=`"page`">Index</a>" }
+    $vsanTabsHtml = "<nav class=`"dtabs`"><span class=`"lbl`">vSAN</span>$idxPill" + (($domTabs | ForEach-Object { $first = $_.Group[0]; "<a href=`"$(ConvertTo-HtmlText $first.path)`">$(ConvertTo-HtmlText $_.Name)<small>$(ConvertTo-HtmlText "$($first.t) · $($_.Count) cluster$(if ($_.Count -gt 1) { 's' })")</small></a>" }) -join '') + "</nav>"
 }
 $rows = foreach ($r in $results) {
     $clusterRows = if (@($r.Clusters).Count) {
@@ -830,11 +879,13 @@ header{background:#0a2540;color:#fff;padding:22px 28px}h1{font-weight:300;font-s
 main{padding:10px 28px 40px;max-width:1200px}section{margin:26px 0}h3{font-size:16px;margin:16px 0 4px}h2{font-size:22px;margin:0 0 2px}h2 small{font-size:13px;color:#4b6178;font-weight:400}
 p{margin:0 0 10px;color:#4b6178}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #d8e2ec;vertical-align:top}th{color:#4b6178;font-weight:600}
 a{color:#0b62c4}.w{color:#c0264f;font-weight:600}
+$netNavCss
+.dtabs .lbl{font:700 11px "Segoe UI",sans-serif;letter-spacing:.6px;text-transform:uppercase;color:#8fb3d6;margin-right:4px;align-self:center}
 .dtabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.dtabs a{font:600 13.5px "Segoe UI",sans-serif;padding:5px 14px;border-radius:16px;background:#1d3b5c;color:#c9e4f7;text-decoration:none;border:1px solid #33577d}.dtabs a[aria-current=page]{background:#3b78c4;color:#fff;border-color:#3b78c4}.dtabs small{display:inline;font-weight:400;font-size:11px;opacity:.85;margin-left:6px;color:inherit}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 -22px}.tabs a{font:600 13px "Segoe UI",sans-serif;padding:5px 12px;border-radius:8px 8px 0 0;background:#1d3b5c;color:#c9e4f7;text-decoration:none}.tabs a[aria-current=page]{background:#fff;color:#0a2540}.tabs small{display:block;font-weight:400;font-size:11px;opacity:.8;color:inherit}.ok{color:#178a5a}small{display:block;color:#4b6178}
 footer{color:#4b6178;font-size:12px;padding:0 28px 30px}
 </style></head><body>
-<header><h1>$mapTitle</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode -or $opsMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>$vsanTabsHtml</header>
+<header><h1>$mapTitle</h1><p>$(ConvertTo-HtmlText $sourceText) · $($results.Count) $(if ($sddcMode -or $opsMode) { 'workload domain(s)' } else { 'vCenter(s)' }) · generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>$(if ($netDoms.Count) { & $netNavHtml "" "" })$vsanTabsHtml</header>
 <main>$globalBlock$($rows -join "`n")</main>
 <footer>Get-VcfNetworkMap $ScriptVersion · Made by <a href="mailto:valentin@vcollin.com">valentin@vcollin.com</a> · &copy; $((Get-Date).Year) Valentin Collin</footer>
 </body></html>
