@@ -3,7 +3,7 @@
 Four scripts, one goal: **a network diagram of every cluster of a VCF instance** (or of a vCenter), built from what vCenter sees (vmnics, VDS, VMkernel adapters, CDP / LLDP neighbors). Read-only: nothing is changed anywhere.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **In most cases you only run one script: `Get-VcfNetworkMap.ps1`.** It runs the three others for you.
+- **In most cases you only run one script: `Get-VcfNetworkMap.ps1`.** It runs the three others for you, and the vSAN LLD of every vSAN cluster ([../VsanLld](../VsanLld/)) when the vSAN scripts are there (keep the repository folders as they are).
 
 ## 1. Prepare (once)
 
@@ -11,7 +11,7 @@ Four scripts, one goal: **a network diagram of every cluster of a VCF instance**
 # PowerCLI (VCF.PowerCLI 9.1+ is needed for the VCF 9.1 token)
 Install-Module VCF.PowerCLI -Scope CurrentUser -AllowClobber -SkipPublisherCheck
 
-# Get the scripts, keep the four .ps1 files together in one folder
+# Get the scripts (keep the folders: the vSAN LLD scripts are read from ..\VsanLld)
 git clone https://github.com/vcollincom/VMwareByBroadcom_Scripts.git C:\Scripts\VCF
 cd C:\Scripts\VCF\vSphere\VdsNetworkMap
 Get-ChildItem *.ps1 | Unblock-File   # only if the files were downloaded as a zip
@@ -67,6 +67,7 @@ Everything goes to `.\VcfNetworkMap-<date>-<time>\`. Open **`index.html`** in a 
 
 - the **global overview** (every domain, cluster, switch and link) and one overview per domain,
 - the **LLD of each cluster** (hosts, vmnics, cables, VMkernel adapters, checks). Zoom with the mouse wheel, drag to move, pick the hosts to show in the *Hosts* bar,
+- the **vSAN LLD of each vSAN cluster** (sites, witness, hosts, disks, vSAN network, capacity per RAID), see [VsanLld](../VsanLld/). Skip it with `-NoVsan`,
 - the `.drawio` files (edit in draw.io, export to Visio / PDF / PNG) and the CSV files.
 
 ## Common errors
@@ -203,7 +204,7 @@ To check in a lab before relying on the report:
 Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager which vCenter runs each domain, collects the network configuration of each vCenter with Get-VdsNetworkMap.ps1, draws the LLD of each cluster with New-VdsLldDiagram.ps1, draws the network overview of the whole instance and of each workload domain with New-VcfNetworkOverview.ps1, and writes an `index.html` that links everything. With `-VCenterServer` instead of `-SddcManager`, it does the same on the given vCenters, without SDDC Manager. To work on one vCenter by hand, the two scripts below still run on their own.
 
 - **Author:** Valentin Collin (valentin@vcollin.com)
-- **Version:** 1.2.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
+- **Version:** 1.3.0 (see [Changelog](#changelog-get-vcfnetworkmapps1))
 - **Targets:** VCF 5.2 (SDDC Manager 5.2, vCenter 8.0 U3) and VCF 9.x
 - **Requirements:** PowerCLI (VCF.PowerCLI 9.1+ for VCF SSO), Windows PowerShell 5.1 or PowerShell 7+, Get-VdsNetworkMap.ps1 1.1.0+, New-VdsLldDiagram.ps1 1.0.2+ and New-VcfNetworkOverview.ps1 in the same folder. Read-only.
 
@@ -214,6 +215,7 @@ Runs both scripts on every workload domain of a VCF instance: asks SDDC Manager 
 | 2 | Connect to the vCenter of each domain | `Connect-VIServer` with VCF SSO (`-VcfApiToken`), or with `-VCenterCredential` (default: the SDDC Manager credential). On a failed login (isolated SSO domain), asks for another credential once, unless `-NoPrompt` |
 | 3 | Collect | `Get-VdsNetworkMap.ps1` on the whole vCenter -> `<OutputFolder>\<domain>\<domain>-*.csv` |
 | 4 | Draw | `New-VdsLldDiagram.ps1` -> one HTML + one draw.io per cluster, in the same folder |
+| 4b | vSAN (1.3.0+) | `..\VsanLld\Get-VsanClusterMap.ps1` + `New-VsanLldDiagram.ps1` -> `<domain>-vsan-*.csv` and one vSAN LLD (HTML + draw.io) per vSAN cluster. Domains without vSAN show "no vSAN cluster". Off with `-NoVsan` |
 | 5 | Overview | `<OutputFolder>\domains.csv`, then `New-VcfNetworkOverview.ps1` -> `VCF-Network-Overview.html` / `.drawio` (every domain) and `<domain>\<domain>-Network-Overview.html` / `.drawio` |
 | 6 | Index | `<OutputFolder>\index.html`: overviews, domains, vCenters, clusters, warnings of the checks, links to the LLD and CSV files |
 
@@ -265,6 +267,7 @@ $token = Read-Host "VCF SSO API token" -AsSecureString
 | `-SiteMap`, `-SiteRegex`, `-NoSiteAutoDetect`, `-Format` | | Passed to New-VdsLldDiagram.ps1 and New-VcfNetworkOverview.ps1 |
 | `-MaxHostsPerSite` | 4 | Passed to New-VdsLldDiagram.ps1 |
 | `-NoDiagram` | off | CSV reports only: no LLD, no overview |
+| `-NoVsan` | off | No vSAN LLD (also skipped when the VsanLld scripts are not found) |
 | `-NoPrompt` | off | Never ask for a credential; a vCenter whose login fails is skipped |
 | `-SkipCertificateCheck` | off | Accept untrusted certificates (SDDC Manager API and vCenter), lab use |
 
@@ -281,6 +284,7 @@ From VCF 9.1, VMware Identity Broker gives one sign-on (VCF SSO) to the VCF comp
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.3.0 | 2026-12-17 | vSAN LLD per vSAN cluster (Get-VsanClusterMap.ps1 + New-VsanLldDiagram.ps1 from `..\VsanLld`), vSAN links and warnings in `index.html`, `-NoVsan` |
 | 1.2.0 | 2026-12-17 | VCF 9.1 single sign-on: `-VcfApiToken`, `-IdentityBroker`, `-IdentityBrokerTenant`. One VCF SSO API token (VMware Identity Broker) for VCF Operations and every vCenter, fallback to the credentials for a vCenter that refuses it. New `-VcfOperations` / `-OpsCredential` inventory source (VCF 9.1); SDDC Manager kept for VCF 5.2 / 9.0 (own credential) |
 | 1.1.1 | 2026-12-16 | Signature "Made by valentin@vcollin.com" and copyright in the index footer |
 | 1.1.0 | 2026-12-16 | Network overview: global view and one view per workload domain (New-VcfNetworkOverview.ps1), `domains.csv`, links in `index.html` |
